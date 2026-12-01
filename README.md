@@ -1,30 +1,43 @@
 # Scribble Room
 
-A shared drawing sheet for you and your friends. Host a room, send the six-character code, and draw together. Every player gets their own cursor color with their name on it.
+A shared drawing sheet for you and your friends. Host a room, send the six-character code or invite link, and draw together. Every player gets their own cursor color with their name on it.
+
+**Play it:** https://aamirkazi71-hue.github.io/scribble-room/ (works in any modern browser, no sign-up)
 
 ## Features
 
-- **Host or join with a code.** "Host a new room" creates a code like `K7QM2X`. Friends type it and land in that room. The code is kept in the page link (`#r-k7qm2x`), so reopening the link puts you back in.
-- **Live cursors.** Each player gets a different cursor color. If two people pick the same one, whoever joined first keeps it.
+- **Host or join with a code.** "Host a new room" creates a code like `K7QM2X`. Friends type it, or open the invite link (`…/scribble-room/#r-k7qm2x`), and land in that room.
+- **Live cursors.** The host gives every player a different cursor color.
 - **10 tools:** Pen (P), Marker (M), Calligraphy (B), Spray (S), Crayon (C), Neon (N), Eraser (E), Line (L), Rectangle (R), Ellipse (O).
 - **18 inks** plus a custom color picker, a size slider (1–80 px) and an opacity slider.
-- **Undo** your own strokes (Ctrl+Z), **Clear all** (hosts with edit access) and **Save PNG**.
-- Drawings are saved per room, so late joiners see everything drawn so far.
+- **Undo** your own strokes (Ctrl+Z), **Clear all**, and **Save PNG**.
+- Late joiners get everything drawn so far. Up to 16 people per room.
 
 ## How it works
 
-Scribble Room is a single HTML file, published as a [Claude artifact](https://claude.ai/artifact/363bWDbKgw1zRysyXj3eWT). Its multiplayer parts use the artifact runtime (`window.claude`):
+`index.html` is a single static page. Players connect directly to each other over WebRTC using [PeerJS](https://peerjs.com/); the free PeerJS cloud server is only used to introduce the browsers to each other.
 
-| Capability | Used for |
+- The host's browser registers the room code and acts as the hub. It assigns cursor colors, keeps the drawing, and relays strokes and cursors between players.
+- Guests connect to the host. Everything they draw goes through the host, so every player sees strokes in the same order.
+
+**Limits**
+
+- The room lives in the host's tab. When the host closes it, the room ends (guests can still save a PNG).
+- There's no TURN relay server, so on some strict networks (some school or office Wi-Fi) a direct connection can fail.
+
+## Files
+
+| File | What it is |
 | --- | --- |
-| `room` | Live presence: cursors and in-progress strokes, one named room per code |
-| `db` | Saved strokes, at `rooms/<code>/strokes/<id>` |
-| `user` | Checking whether this viewer can save directly |
-| `downloads` | Save PNG |
+| `index.html` | The browser version above (GitHub Pages) |
+| `scribble-room.html` | A version made for claude.ai artifacts. It uses the artifact runtime (`room`, `db`) instead of PeerJS, so drawings are saved, but every player needs a claude.ai account. [Open it](https://claude.ai/artifact/363bWDbKgw1zRysyXj3eWT) |
 
-Viewers with edit access save their strokes directly. Viewers with view-only access put their finished strokes in their presence, and anyone in the room who can write saves them.
+## Run it locally
 
-## Running it
+Serve the folder with any static server, for example:
 
-- **With friends:** open the artifact link while signed in to claude.ai. The owner invites friends from the Share menu (Editor access lets their strokes save directly).
-- **Locally:** open `scribble-room.html` in a browser or serve the folder (for example `npx http-server`). Outside claude.ai it runs in solo mode: all the tools work, but there is no multiplayer or saving.
+```
+npx http-server -p 8080
+```
+
+Then open http://localhost:8080 in two browser tabs: host in one, join in the other.
