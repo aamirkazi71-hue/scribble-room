@@ -19,11 +19,13 @@ A shared drawing sheet for you and your friends. Host a room, send the six-chara
 
 - The host's browser registers the room code and acts as the hub. It assigns cursor colors, keeps the drawing, and relays strokes and cursors between players.
 - Guests connect to the host. Everything they draw goes through the host, so every player sees strokes in the same order.
+- **Relay fallback.** Many mobile and international networks block direct connections. If a guest can't connect directly within about 9 seconds, the game switches that guest to a relay: messages go through the free public MQTT broker at `broker.emqx.io`, on topics under `scribbleroom/v1/<code>/`. Direct and relayed players can share a room.
+- The host's tab keeps its room registered even in the background (a worker timer sends PeerJS's heartbeat), and a host who reloads can press **Reopen my room** to bring the same code and drawing back.
 
 **Limits**
 
 - The room lives in the host's tab. When the host closes it, the room ends (guests can still save a PNG).
-- There's no TURN relay server, so on some strict networks (some school or office Wi-Fi) a direct connection can fail.
+- The relay is a public test server: it isn't private (anyone who knows the room code could listen in) and it has no uptime guarantee. Don't draw anything secret.
 
 ## Files
 

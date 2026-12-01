@@ -10,6 +10,7 @@
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,600;12..96,800&family=DM+Sans:wght@400;500;600&family=JetBrains+Mono:wght@500;700&display=swap">
 <script src="https://unpkg.com/peerjs@1.5.4/dist/peerjs.min.js"></script>
+<script src="https://unpkg.com/mqtt@5.10.1/dist/mqtt.min.js"></script>
 <style>
 /* Layout: lobby = two columns (join card + brush specimen sheet); studio = header strip, tool rail, paper stage that fits the screen. */
 :root {
@@ -459,7 +460,13 @@ function hostHandle(from, msg) {
       const color = CURSOR_COLORS.find((c) => !used.has(c)) || CURSOR_COLORS[st.players.size % CURSOR_COLORS.length];
       st.players.set(from, { id: from, nick: cleanNick(msg.nick), color, host: false, cursor: null });
       conn.send({ t: "welcome", you: from, players: playersList(), total: st.strokes.length });
-      for (let i = 0; i < st.strokes.length; i += 40) conn.send({ t: "strokes", list: st.strokes.slice(i, i + 40) });
+      let batch = [], bytes = 0; // keep each message well under relay size limits
+      for (const s of st.strokes) {
+        const n = s.pts.length * 5 + 200;
+        if (batch.length && bytes + n > 150000) { conn.send({ t: "strokes", list: batch }); batch = []; bytes = 0; }
+        batch.push(s); bytes += n;
+      }
+      if (batch.length) conn.send({ t: "strokes", list: batch });
       broadcast({ t: "players", list: playersList() }, from);
       toast(cleanNick(msg.nick) + " joined");
       renderPeople();
@@ -568,6 +575,7 @@ function setBusy(b) { $("hostBtn").disabled = b; $("joinBtn").disabled = b; $("r
 // heartbeat; the server then forgets the room code. A worker's timer keeps
 // running, so it sends the heartbeat and reconnects if the server dropped us.
 function keepAlive() {
+  relayTick();
   const peer = st.peer;
   if (!peer || peer.destroyed || !st.inRoom) return;
   if (peer.disconnected) {
@@ -584,6 +592,113 @@ try {
 } catch (e) { setInterval(keepAlive, 4000); }
 document.addEventListener("visibilitychange", () => { if (!document.hidden) keepAlive(); });
 window.addEventListener("online", keepAlive);
+
+// ---------- relay fallback ----------
+// When two networks block a direct connection, messages go through a public
+// MQTT broker instead. The host listens on <room>/h; each relayed guest
+// listens on <room>/g/<id>. Same messages as the direct connection.
+const BROKER = "wss://broker.emqx.io:8084/mqtt";
+const RELAY_ROOT = "scribbleroom/v1/";
+const RELAY_ID_RE = /^r-[a-z0-9]{10}$/;
+const relay = { client: null, code: "", role: "", hostLast: 0 };
+const relayTopic = (code, sub) => RELAY_ROOT + code + "/" + sub;
+function relayConnect(onMsg, topic) {
+  return new Promise((resolve, reject) => {
+    if (!window.mqtt || typeof window.mqtt.connect !== "function") { reject(new Error("no-lib")); return; }
+    let client, done = false;
+    try { client = window.mqtt.connect(BROKER, { clientId: "sr_" + rid(12), clean: true, connectTimeout: 8000, reconnectPeriod: 3000, keepalive: 30 }); }
+    catch (e) { reject(e); return; }
+    const t = setTimeout(() => { if (!done) { done = true; try { client.end(true); } catch (e) {} reject(new Error("timeout")); } }, 10000);
+    client.on("connect", () => {
+      if (done) return;
+      client.subscribe(topic, { qos: 0 }, (err) => {
+        if (done) return; done = true; clearTimeout(t);
+        if (err) { try { client.end(true); } catch (e) {} reject(err); } else resolve(client);
+      });
+    });
+    client.on("message", (tp, payload) => { let m; try { m = JSON.parse(payload.toString()); } catch (e) { return; } onMsg(m); });
+    client.on("error", () => {});
+  });
+}
+function relayPublish(client, topic, obj) { try { client.publish(topic, JSON.stringify(obj), { qos: 0 }); } catch (e) {} }
+function relayShutdown() {
+  const c = relay.client;
+  relay.client = null; relay.role = ""; relay.code = "";
+  if (c) setTimeout(() => { try { c.end(); } catch (e) {} }, 300);
+}
+// Host: listen for relayed guests alongside direct ones.
+async function startRelayHost(code) {
+  let client;
+  try {
+    client = await relayConnect((env) => {
+      if (!st.isHost || st.closed || st.code !== code || !env || typeof env.f !== "string" || !RELAY_ID_RE.test(env.f)) return;
+      const id = env.f, m = env.m;
+      if (!m || typeof m !== "object") return;
+      let conn = st.guests.get(id);
+      if (!conn) {
+        if (m.t !== "hello") return;
+        conn = {
+          peer: id, relay: true, open: true, last: Date.now(),
+          send(msg) { if (this.open) relayPublish(client, relayTopic(code, "g/" + id), msg); },
+          close() { if (this.open) { this.send({ t: "bye" }); this.open = false; } },
+        };
+        st.guests.set(id, conn);
+      }
+      conn.last = Date.now();
+      if (m.t === "bye") { conn.open = false; dropGuest(id); return; }
+      if (m.t === "ping") return;
+      hostHandle(id, m);
+    }, relayTopic(code, "h"));
+  } catch (e) { return; } // relay unreachable: direct connections still work
+  if (!st.isHost || st.closed || st.code !== code) { try { client.end(true); } catch (e) {} return; }
+  relay.client = client; relay.code = code; relay.role = "host";
+}
+// Guest: join through the relay. Calls done(message) if it fails.
+async function joinViaRelay(code, nick, done) {
+  const myId = "r-" + rid(10);
+  let client = null, welcomed = false, timer = 0;
+  const giveUp = (t) => { if (welcomed) return; clearTimeout(timer); if (client) { try { client.end(true); } catch (e) {} } done(t); };
+  const onMsg = (m) => {
+    if (!m || typeof m !== "object") return;
+    relay.hostLast = Date.now();
+    if (!welcomed) {
+      if (m.t === "full") { giveUp("Room " + code.toUpperCase() + " is full (16 people)."); return; }
+      if (m.t !== "welcome" || m.you !== myId) return;
+      welcomed = true; clearTimeout(timer);
+      resetRoomState();
+      st.peer = null; st.isHost = false; st.myId = myId;
+      relay.client = client; relay.code = code; relay.role = "guest"; relay.hostLast = Date.now();
+      st.hostConn = { open: true, relay: true, send(msg) { relayPublish(client, relayTopic(code, "h"), { f: myId, m: msg }); } };
+      setPlayers(m.players);
+      enterStudio(code, nick);
+      setStatus("Connected through the relay", false);
+      setBusy(false);
+      return;
+    }
+    if (m.t === "bye") { roomClosed("The host left, so this room has closed."); return; }
+    if (m.t === "ping") return;
+    guestHandle(m);
+  };
+  try { client = await relayConnect(onMsg, relayTopic(code, "g/" + myId)); }
+  catch (e) { giveUp(null); return; }
+  timer = setTimeout(() => giveUp(null), 10000);
+  relayPublish(client, relayTopic(code, "h"), { f: myId, m: { t: "hello", nick } });
+}
+// Pings both ways so either side notices when the other disappears.
+function relayTick() {
+  if (!relay.client) return;
+  const now = Date.now();
+  if (relay.role === "host" && st.isHost && !st.closed) {
+    for (const [id, c] of st.guests) {
+      if (!c.relay) continue;
+      c.send({ t: "ping" });
+      if (now - c.last > 25000) { c.open = false; dropGuest(id); }
+    }
+  } else if (relay.role === "guest" && st.inRoom && !st.closed && st.hostConn) {
+    st.hostConn.send({ t: "ping" });
+    if (now - relay.hostLast > 25000) roomClosed("Lost the connection to the host, so this room has closed.");
+  }
+}
 
 // ---------- host's saved copy (so a reload can reopen the room) ----------
 function loadHosted() { try { const h = JSON.parse(load("scribble.hosted") || "null"); return h && CODE_RE.test(h.code) && Date.now() - h.at < 86400000 ? h : null; } catch (e) { return null; } }
@@ -620,20 +735,14 @@ function hostRoom(nick, attempt = 0, reopen = null) {
     if (reopen && Array.isArray(reopen.strokes)) for (const raw of reopen.strokes) { const s = cleanStroke(raw, MAX_PTS + 2); if (s) { s.owner = raw.owner === id ? id : ""; st.strokes.push(s); } }
     enterStudio(code, nick);
     scheduleHostSave();
+    startRelayHost(code);
     setBusy(false);
   });
   peer.on("connection", (conn) => {
     if (st.closed || !st.isHost) { conn.close(); return; }
     st.guests.set(conn.peer, conn);
     conn.on("data", (d) => hostHandle(conn.peer, d));
-    const drop = () => {
-      if (!st.guests.has(conn.peer)) return;
-      st.guests.delete(conn.peer);
-      const p = st.players.get(conn.peer);
-      st.players.delete(conn.peer); st.liveBufs.delete(conn.peer);
-      if (p) { toast(p.nick + " left"); broadcast({ t: "players", list: playersList() }); }
-      renderPeople(); renderCursors(); markOverlay();
-    };
+    const drop = () => { if (st.guests.get(conn.peer) === conn) dropGuest(conn.peer); };
     conn.on("close", drop);
     conn.on("error", drop);
   });
@@ -652,6 +761,14 @@ function hostRoom(nick, attempt = 0, reopen = null) {
       setStatus("Connection server unreachable. Friends already here can keep drawing; new people can't join until it's back.", true);
     }
   });
+}
+function dropGuest(id) {
+  if (!st.guests.has(id)) return;
+  st.guests.delete(id);
+  const p = st.players.get(id);
+  st.players.delete(id); st.liveBufs.delete(id);
+  if (p) { toast(p.nick + " left"); broadcast({ t: "players", list: playersList() }); }
+  renderPeople(); renderCursors(); markOverlay();
 }
 const JOIN_TRIES = 4;
 function joinRoom(code, nick, attempt = 1) {
@@ -673,8 +790,17 @@ function joinRoom(code, nick, attempt = 1) {
     try { peer.destroy(); } catch (e) {}
     setTimeout(() => joinRoom(code, nick, attempt + 1), 2500);
   };
-  // The room was found but no direct connection opened: usually a network that blocks peer-to-peer.
-  const timer = setTimeout(() => fail("Found room " + code.toUpperCase() + " but couldn't connect to the host. One of your networks may block direct connections; try switching to mobile data or another Wi-Fi."), 20000);
+  // The room was found but no direct connection opened (a network that blocks
+  // peer-to-peer): fall back to the relay.
+  const timer = setTimeout(() => {
+    if (failed || welcomed) return; failed = true;
+    try { peer.destroy(); } catch (e) {}
+    lobbyMsg("Direct connection blocked. Connecting through the relay…");
+    joinViaRelay(code, nick, (t) => {
+      setBusy(false);
+      lobbyMsg(t || "Found room " + code.toUpperCase() + " but couldn't connect to the host, even through the relay. Try again in a minute, or switch one of you to mobile data or another Wi-Fi.", true);
+    });
+  }, location.hostname === "localhost" && window.__forceRelay ? 0 : 9000); // local testing can force the relay path
   peer.on("open", () => {
     if (connecting) return; // reconnected to the server; the room connection is already set up
     connecting = true;
@@ -740,6 +866,7 @@ function enterStudio(code, nick) {
 function roomClosed(text) {
   if (st.closed) return;
   st.closed = true; st.drawing = null; st.liveBufs.clear();
+  if (relay.role === "guest") relayShutdown();
   for (const p of st.players.values()) p.cursor = null;
   renderCursors(); markOverlay();
   $("closedMsg").textContent = text + " You can still save the drawing. If the host reopens the room, go back to the lobby and join again.";
@@ -747,9 +874,11 @@ function roomClosed(text) {
   setStatus("Room closed", true);
 }
 function leaveRoom() {
-  const peer = st.peer;
+  const peer = st.peer, wasOpen = !st.closed;
   st.peer = null; st.inRoom = false; st.closed = true;
   if (st.isHost) { clearTimeout(saveTimer); store("scribble.hosted", null); for (const c of st.guests.values()) { try { c.close(); } catch (e) {} } }
+  else if (relay.role === "guest" && st.hostConn && wasOpen) st.hostConn.send({ t: "bye" });
+  relayShutdown();
   $("reopenBtn").hidden = true;
   if (peer) { try { peer.destroy(); } catch (e) {} }
   $("cursors").textContent = ""; cursorEls.clear();
@@ -886,10 +1015,16 @@ function toWorld(e) {
   const r = overlay.getBoundingClientRect();
   return [Math.round((e.clientX - r.left) / r.width * W), Math.round((e.clientY - r.top) / r.height * H)];
 }
-let netQueued = false, cursorPending;
-function scheduleNet() { if (!netQueued) { netQueued = true; requestAnimationFrame(flushNet); } }
+let netQueued = false, cursorPending, lastFlush = 0;
+// About 25 updates a second: smooth enough, and gentle on the relay.
+function scheduleNet() {
+  if (netQueued) return;
+  netQueued = true;
+  const wait = 40 - (performance.now() - lastFlush);
+  if (wait > 0) setTimeout(() => requestAnimationFrame(flushNet), wait); else requestAnimationFrame(flushNet);
+}
 function flushNet() {
-  netQueued = false;
+  netQueued = false; lastFlush = performance.now();
   if (cursorPending !== undefined) { act({ t: "cursor", c: cursorPending }); cursorPending = undefined; }
   const d = st.drawing;
   if (d) {
