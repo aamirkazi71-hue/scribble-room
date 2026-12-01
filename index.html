@@ -428,6 +428,8 @@ const st = {
   strokes: [],           // canonical order (host's order)
   pending: new Map(),    // guest: my finished strokes waiting for the host's echo
   hidden: new Set(),     // strokes I undid, waiting for removal
+  undoAt: new Map(),     // relayed guest: undo id -> when it was last sent
+  removedIds: new Set(), // host: undone stroke ids, so a late resend can't bring one back
   myStack: [],
   liveBufs: new Map(),   // playerId -> {sid, stroke}
   drawing: null, liveSent: 0,
@@ -460,13 +462,7 @@ function hostHandle(from, msg) {
       const color = CURSOR_COLORS.find((c) => !used.has(c)) || CURSOR_COLORS[st.players.size % CURSOR_COLORS.length];
       st.players.set(from, { id: from, nick: cleanNick(msg.nick), color, host: false, cursor: null });
       conn.send({ t: "welcome", you: from, players: playersList(), total: st.strokes.length });
-      let batch = [], bytes = 0; // keep each message well under relay size limits
-      for (const s of st.strokes) {
-        const n = s.pts.length * 5 + 200;
-        if (batch.length && bytes + n > 150000) { conn.send({ t: "strokes", list: batch }); batch = []; bytes = 0; }
-        batch.push(s); bytes += n;
-      }
-      if (batch.length) conn.send({ t: "strokes", list: batch });
+      sendStrokesTo(conn);
       broadcast({ t: "players", list: playersList() }, from);
       toast(cleanNick(msg.nick) + " joined");
       renderPeople();
@@ -487,22 +483,28 @@ function hostHandle(from, msg) {
       if (!meta) return;
       const from0 = clamp(Math.floor(Number(msg.from) || 0), 0, MAX_PTS);
       const out = { t: "live", id: from, s: { id: meta.id, tool: meta.tool, color: meta.color, size: meta.size, alpha: meta.alpha, seed: meta.seed }, from: from0, pts };
+      const c = msg.c !== undefined ? cleanPoint(msg.c) : null; // cursor rides along with live strokes
+      if (c) { player.cursor = c; out.c = c; }
       broadcast(out, from);
-      if (!me) applyLive(out);
+      if (!me) { applyLive(out); if (c) renderCursors(); }
       return;
     }
     case "stroke": {
       const s = cleanStroke(msg.s, MAX_PTS + 2);
-      if (!s || st.strokes.some((x) => x.id === s.id)) return;
+      if (!s || st.removedIds.has(s.id)) return;
+      const existing = st.strokes.find((x) => x.id === s.id);
+      if (existing) { const c = st.guests.get(from); if (c) c.send({ t: "stroke", s: existing }); return; } // a resend: confirm it again
       s.owner = from;
       addStroke(s);
       broadcast({ t: "stroke", s });
       return;
     }
     case "undo": {
-      if (typeof msg.id !== "string") return;
-      const i = st.strokes.findIndex((x) => x.id === msg.id && x.owner === from);
-      if (i < 0) return;
+      if (typeof msg.id !== "string" || !ID_RE.test(msg.id)) return;
+      const i = st.strokes.findIndex((x) => x.id === msg.id);
+      if (i < 0) { st.removedIds.add(msg.id); return; } // undo arrived before its stroke: ignore the stroke later
+      if (st.strokes[i].owner !== from) return;
+      st.removedIds.add(msg.id);
       removeStroke(msg.id);
       broadcast({ t: "remove", id: msg.id });
       return;
@@ -513,12 +515,27 @@ function hostHandle(from, msg) {
       if (!me) toast(player.nick + " cleared the sheet");
       return;
     }
+    case "sync": { // a relayed guest's drawing doesn't match ours: send the whole list again
+      const conn = st.guests.get(from);
+      if (conn) { conn.send({ t: "reset" }); sendStrokesTo(conn); }
+      return;
+    }
   }
+}
+function sendStrokesTo(conn) {
+  let batch = [], bytes = 0; // keep each message well under relay size limits
+  for (const s of st.strokes) {
+    const n = s.pts.length * 5 + 200;
+    if (batch.length && bytes + n > 90000) { conn.send({ t: "strokes", list: batch }); batch = []; bytes = 0; }
+    batch.push(s); bytes += n;
+  }
+  if (batch.length) conn.send({ t: "strokes", list: batch });
 }
 function guestHandle(msg) {
   if (!msg || typeof msg !== "object") return;
   switch (msg.t) {
     case "players": setPlayers(msg.list); return;
+    case "reset": st.strokes = []; st.needFull = true; markBoard(); return;
     case "strokes": if (Array.isArray(msg.list)) for (const raw of msg.list) { const s = cleanStroke(raw, MAX_PTS + 2); if (s) addStroke(s); } return;
     case "cursor": {
       const p = st.players.get(msg.id); if (!p || msg.id === st.myId) return;
@@ -558,6 +575,7 @@ function applyLive(msg) {
   const at = clamp(Math.floor(Number(msg.from) || 0), 0, MAX_PTS) * 2;
   if (at <= buf.stroke.pts.length) buf.stroke.pts.length = at;
   for (const v of pts) buf.stroke.pts.push(v);
+  if (msg.c && !st.isHost) { const p = st.players.get(msg.id), c = cleanPoint(msg.c); if (p && c) { p.cursor = c; renderCursors(); } }
   markOverlay();
 }
 
@@ -586,10 +604,12 @@ function keepAlive() {
   try { if (peer.socket) peer.socket.send({ type: "HEARTBEAT" }); } catch (e) {}
 }
 try {
-  const src = "setInterval(function(){postMessage(1)},4000);";
+  // 200 ms ticks flush bundled relay messages; every 20th tick runs the keep-alive.
+  const src = "setInterval(function(){postMessage(1)},200);";
   const worker = new Worker(URL.createObjectURL(new Blob([src], { type: "text/javascript" })));
-  worker.onmessage = keepAlive;
-} catch (e) { setInterval(keepAlive, 4000); }
+  let ticks = 0;
+  worker.onmessage = () => { flushBatchers(); if (++ticks % 20 === 0) keepAlive(); };
+} catch (e) { setInterval(flushBatchers, 200); setInterval(keepAlive, 4000); }
 document.addEventListener("visibilitychange", () => { if (!document.hidden) keepAlive(); });
 window.addEventListener("online", keepAlive);
 
@@ -602,6 +622,31 @@ const RELAY_ROOT = "scribbleroom/v1/";
 const RELAY_ID_RE = /^r-[a-z0-9]{10}$/;
 const relay = { client: null, code: "", role: "", hostLast: 0 };
 const relayTopic = (code, sub) => RELAY_ROOT + code + "/" + sub;
+// Public brokers drop messages that arrive too fast, so relay messages are
+// bundled and sent as one {t:"batch"} message per 200 ms tick.
+const batchers = new Set();
+function makeBatcher(publish) {
+  let q = [], size = 0;
+  const b = {
+    push(m) { q.push(m); size += JSON.stringify(m).length; if (size > 100000) b.flush(); },
+    flush() { if (!q.length) return; const list = q; q = []; size = 0; publish({ t: "batch", list }); },
+    stop() { batchers.delete(b); q = []; size = 0; },
+  };
+  batchers.add(b);
+  return b;
+}
+function flushBatchers() { for (const b of batchers) b.flush(); }
+function unbatch(m) {
+  if (!m || typeof m !== "object") return [];
+  if (m.t === "batch" && Array.isArray(m.list)) return m.list.slice(0, 2000).filter((x) => x && typeof x === "object");
+  return [m];
+}
+// A fingerprint of the stroke list, so a relayed guest can tell it missed something.
+function strokesHash() {
+  let h = 5381;
+  for (const s of st.strokes) for (let i = 0; i < s.id.length; i++) h = ((h * 33) ^ s.id.charCodeAt(i)) >>> 0;
+  return h;
+}
 function relayConnect(onMsg, topic) {
   return new Promise((resolve, reject) => {
     if (!window.mqtt || typeof window.mqtt.connect !== "function") { reject(new Error("no-lib")); return; }
@@ -611,7 +656,7 @@ function relayConnect(onMsg, topic) {
     const t = setTimeout(() => { if (!done) { done = true; try { client.end(true); } catch (e) {} reject(new Error("timeout")); } }, 10000);
     client.on("connect", () => {
       if (done) return;
-      client.subscribe(topic, { qos: 0 }, (err) => {
+      client.subscribe(topic, { qos: 1 }, (err) => {
         if (done) return; done = true; clearTimeout(t);
         if (err) { try { client.end(true); } catch (e) {} reject(err); } else resolve(client);
       });
@@ -620,8 +665,10 @@ function relayConnect(onMsg, topic) {
     client.on("error", () => {});
   });
 }
-function relayPublish(client, topic, obj) { try { client.publish(topic, JSON.stringify(obj), { qos: 0 }); } catch (e) {} }
+function relayPublish(client, topic, obj) { try { client.publish(topic, JSON.stringify(obj), { qos: 1 }); } catch (e) {} }
 function relayShutdown() {
+  flushBatchers();
+  if (st.hostConn && st.hostConn.relay && st.hostConn.stop) st.hostConn.stop();
   const c = relay.client;
   relay.client = null; relay.role = ""; relay.code = "";
   if (c) setTimeout(() => { try { c.end(); } catch (e) {} }, 300);
@@ -632,22 +679,25 @@ async function startRelayHost(code) {
   try {
     client = await relayConnect((env) => {
       if (!st.isHost || st.closed || st.code !== code || !env || typeof env.f !== "string" || !RELAY_ID_RE.test(env.f)) return;
-      const id = env.f, m = env.m;
-      if (!m || typeof m !== "object") return;
-      let conn = st.guests.get(id);
-      if (!conn) {
-        if (m.t !== "hello") return;
-        conn = {
-          peer: id, relay: true, open: true, last: Date.now(),
-          send(msg) { if (this.open) relayPublish(client, relayTopic(code, "g/" + id), msg); },
-          close() { if (this.open) { this.send({ t: "bye" }); this.open = false; } },
-        };
-        st.guests.set(id, conn);
+      const id = env.f;
+      for (const m of unbatch(env.m)) {
+        let conn = st.guests.get(id);
+        if (!conn) {
+          if (m.t !== "hello") continue;
+          const out = makeBatcher((obj) => relayPublish(client, relayTopic(code, "g/" + id), obj));
+          conn = {
+            peer: id, relay: true, open: true, last: Date.now(),
+            send(msg) { if (this.open) out.push(msg); },
+            close() { if (this.open) { this.send({ t: "bye" }); out.flush(); this.stop(); } },
+            stop() { this.open = false; out.stop(); },
+          };
+          st.guests.set(id, conn);
+        }
+        conn.last = Date.now();
+        if (m.t === "bye") { dropGuest(id); return; }
+        if (m.t === "ping") continue;
+        hostHandle(id, m);
       }
-      conn.last = Date.now();
-      if (m.t === "bye") { conn.open = false; dropGuest(id); return; }
-      if (m.t === "ping") return;
-      hostHandle(id, m);
     }, relayTopic(code, "h"));
   } catch (e) { return; } // relay unreachable: direct connections still work
   if (!st.isHost || st.closed || st.code !== code) { try { client.end(true); } catch (e) {} return; }
@@ -658,9 +708,8 @@ async function joinViaRelay(code, nick, done) {
   const myId = "r-" + rid(10);
   let client = null, welcomed = false, timer = 0;
   const giveUp = (t) => { if (welcomed) return; clearTimeout(timer); if (client) { try { client.end(true); } catch (e) {} } done(t); };
-  const onMsg = (m) => {
-    if (!m || typeof m !== "object") return;
-    relay.hostLast = Date.now();
+  const onMsg = (env) => { relay.hostLast = Date.now(); for (const m of unbatch(env)) handleOne(m); };
+  const handleOne = (m) => {
     if (!welcomed) {
       if (m.t === "full") { giveUp("Room " + code.toUpperCase() + " is full (16 people)."); return; }
       if (m.t !== "welcome" || m.you !== myId) return;
@@ -668,7 +717,8 @@ async function joinViaRelay(code, nick, done) {
       resetRoomState();
       st.peer = null; st.isHost = false; st.myId = myId;
       relay.client = client; relay.code = code; relay.role = "guest"; relay.hostLast = Date.now();
-      st.hostConn = { open: true, relay: true, send(msg) { relayPublish(client, relayTopic(code, "h"), { f: myId, m: msg }); } };
+      const out = makeBatcher((obj) => relayPublish(client, relayTopic(code, "h"), { f: myId, m: obj }));
+      st.hostConn = { open: true, relay: true, send(msg) { if (this.open) out.push(msg); }, stop() { this.open = false; out.stop(); } };
       setPlayers(m.players);
       enterStudio(code, nick);
       setStatus("Connected through the relay", false);
@@ -676,7 +726,7 @@ async function joinViaRelay(code, nick, done) {
       return;
     }
     if (m.t === "bye") { roomClosed("The host left, so this room has closed."); return; }
-    if (m.t === "ping") return;
+    if (m.t === "ping") { onHostPing(m); return; }
     guestHandle(m);
   };
   try { client = await relayConnect(onMsg, relayTopic(code, "g/" + myId)); }
@@ -684,18 +734,32 @@ async function joinViaRelay(code, nick, done) {
   timer = setTimeout(() => giveUp(null), 10000);
   relayPublish(client, relayTopic(code, "h"), { f: myId, m: { t: "hello", nick } });
 }
-// Pings both ways so either side notices when the other disappears.
+// Every 4 s: pings both ways (so either side notices when the other disappears),
+// a sync check, and resending anything the host hasn't confirmed.
+let syncMiss = 0;
+function onHostPing(m) {
+  if (typeof m.n !== "number") return;
+  const same = m.n === st.strokes.length && m.h === strokesHash();
+  syncMiss = same ? 0 : syncMiss + 1;
+  if (syncMiss >= 2) { syncMiss = 0; act({ t: "sync" }); }
+}
 function relayTick() {
   if (!relay.client) return;
   const now = Date.now();
   if (relay.role === "host" && st.isHost && !st.closed) {
+    const ping = { t: "ping", n: st.strokes.length, h: strokesHash() };
     for (const [id, c] of st.guests) {
       if (!c.relay) continue;
-      c.send({ t: "ping" });
-      if (now - c.last > 25000) { c.open = false; dropGuest(id); }
+      c.send(ping);
+      if (now - c.last > 25000) dropGuest(id);
     }
   } else if (relay.role === "guest" && st.inRoom && !st.closed && st.hostConn) {
     st.hostConn.send({ t: "ping" });
+    for (const s of st.pending.values()) if (now - (s.sentAt || 0) > 5000) { s.sentAt = now; st.hostConn.send({ t: "stroke", s }); }
+    for (const [id, at] of st.undoAt) {
+      if (!st.strokes.some((x) => x.id === id)) st.undoAt.delete(id);
+      else if (now - at > 5000) { st.undoAt.set(id, now); st.hostConn.send({ t: "undo", id }); }
+    }
     if (now - relay.hostLast > 25000) roomClosed("Lost the connection to the host, so this room has closed.");
   }
 }
@@ -718,6 +782,7 @@ function peerOk() {
 }
 function resetRoomState() {
   st.players.clear(); st.guests.clear(); st.strokes = []; st.pending.clear(); st.hidden.clear(); st.myStack = [];
+  st.undoAt.clear(); st.removedIds.clear(); syncMiss = 0;
   st.liveBufs.clear(); st.drawing = null; st.drawnCount = 0; st.needFull = true; st.closed = false; st.hostConn = null;
 }
 function hostRoom(nick, attempt = 0, reopen = null) {
@@ -763,8 +828,10 @@ function hostRoom(nick, attempt = 0, reopen = null) {
   });
 }
 function dropGuest(id) {
-  if (!st.guests.has(id)) return;
+  const conn = st.guests.get(id);
+  if (!conn) return;
   st.guests.delete(id);
+  if (conn.relay && conn.stop) conn.stop();
   const p = st.players.get(id);
   st.players.delete(id); st.liveBufs.delete(id);
   if (p) { toast(p.nick + " left"); broadcast({ t: "players", list: playersList() }); }
@@ -964,7 +1031,7 @@ function removeStroke(id) {
   markBoard(); scheduleHostSave();
 }
 function clearAll() {
-  st.strokes = []; st.pending.clear(); st.hidden.clear(); st.myStack = []; st.liveBufs.clear();
+  st.strokes = []; st.pending.clear(); st.hidden.clear(); st.myStack = []; st.liveBufs.clear(); st.undoAt.clear();
   st.needFull = true; markBoard(); markOverlay(); scheduleHostSave();
 }
 
@@ -1025,18 +1092,20 @@ function scheduleNet() {
 }
 function flushNet() {
   netQueued = false; lastFlush = performance.now();
-  if (cursorPending !== undefined) { act({ t: "cursor", c: cursorPending }); cursorPending = undefined; }
   const d = st.drawing;
+  let live = null;
   if (d) {
     const s = d.stroke, n = s.pts.length / 2;
     const meta = { id: s.id, tool: s.tool, color: s.color, size: s.size, alpha: s.alpha, seed: s.seed };
-    if (SHAPES.has(s.tool)) act({ t: "live", s: meta, from: 0, pts: s.pts.slice() });
+    if (SHAPES.has(s.tool)) live = { t: "live", s: meta, from: 0, pts: s.pts.slice() };
     else if (n > st.liveSent) {
       const from = Math.max(0, st.liveSent - 1); // resend one point so curves join up
-      act({ t: "live", s: meta, from, pts: s.pts.slice(from * 2, Math.min(n, from + 600) * 2) });
+      live = { t: "live", s: meta, from, pts: s.pts.slice(from * 2, Math.min(n, from + 600) * 2) };
       st.liveSent = Math.min(n, from + 600);
     }
   }
+  if (live) { if (cursorPending) live.c = cursorPending; cursorPending = undefined; act(live); } // one message instead of two
+  else if (cursorPending !== undefined) { act({ t: "cursor", c: cursorPending }); cursorPending = undefined; }
 }
 overlay.addEventListener("pointerdown", (e) => {
   if (st.closed || st.drawing || (e.pointerType === "mouse" && e.button !== 0)) return;
@@ -1079,7 +1148,7 @@ function endStroke(e) {
   chunks.forEach((pts, i) => {
     const piece = Object.assign({}, s, { id: i === 0 ? s.id : rid(), seed: s.seed + i, pts, owner: st.myId });
     ids.push(piece.id);
-    if (!st.isHost) st.pending.set(piece.id, piece);
+    if (!st.isHost) { piece.sentAt = Date.now(); st.pending.set(piece.id, piece); }
     act({ t: "stroke", s: piece });
   });
   st.myStack.push(ids);
@@ -1096,6 +1165,8 @@ function undo() {
   if (!ids) { toast("Nothing of yours to undo"); return; }
   for (const id of ids) {
     st.hidden.add(id); st.needFull = true;
+    st.pending.delete(id);
+    if (st.hostConn && st.hostConn.relay) st.undoAt.set(id, Date.now());
     act({ t: "undo", id });
   }
   markBoard(); markOverlay();
