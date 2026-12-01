@@ -155,6 +155,7 @@ button { cursor: pointer; }
           <label for="nick">Your name</label>
           <input id="nick" maxlength="20" placeholder="e.g. Sam" autocomplete="nickname">
         </div>
+        <button class="btn primary" id="reopenBtn" type="button" hidden>Reopen my room</button>
         <button class="btn primary" id="hostBtn" type="button">Host a new room</button>
         <div class="divider">or join a friend</div>
         <form class="row" id="joinForm">
@@ -560,7 +561,42 @@ function getNick() {
   if (!n) { lobbyMsg("Type a name first so your friends know whose cursor is whose.", true); $("nick").focus(); return null; }
   store("scribble.nick", n); return n;
 }
-function setBusy(b) { $("hostBtn").disabled = b; $("joinBtn").disabled = b; }
+function setBusy(b) { $("hostBtn").disabled = b; $("joinBtn").disabled = b; $("reopenBtn").disabled = b; }
+
+// ---------- keeping the room registered ----------
+// Browsers slow down timers in background tabs, which stops PeerJS's own
+// heartbeat; the server then forgets the room code. A worker's timer keeps
+// running, so it sends the heartbeat and reconnects if the server dropped us.
+function keepAlive() {
+  const peer = st.peer;
+  if (!peer || peer.destroyed || !st.inRoom) return;
+  if (peer.disconnected) {
+    if (st.isHost && !st.closed) setStatus("Reconnecting… friends can't join until this is back.", true);
+    try { peer.reconnect(); } catch (e) {}
+    return;
+  }
+  try { if (peer.socket) peer.socket.send({ type: "HEARTBEAT" }); } catch (e) {}
+}
+try {
+  const src = "setInterval(function(){postMessage(1)},4000);";
+  const worker = new Worker(URL.createObjectURL(new Blob([src], { type: "text/javascript" })));
+  worker.onmessage = keepAlive;
+} catch (e) { setInterval(keepAlive, 4000); }
+document.addEventListener("visibilitychange", () => { if (!document.hidden) keepAlive(); });
+window.addEventListener("online", keepAlive);
+
+// ---------- host's saved copy (so a reload can reopen the room) ----------
+function loadHosted() { try { const h = JSON.parse(load("scribble.hosted") || "null"); return h && CODE_RE.test(h.code) && Date.now() - h.at < 86400000 ? h : null; } catch (e) { return null; } }
+let saveTimer = 0;
+function scheduleHostSave() {
+  if (!st.isHost) return;
+  clearTimeout(saveTimer);
+  saveTimer = setTimeout(() => {
+    if (!st.isHost) return;
+    try { localStorage.setItem("scribble.hosted", JSON.stringify({ code: st.code, at: Date.now(), strokes: st.strokes })); }
+    catch (e) { try { localStorage.setItem("scribble.hosted", JSON.stringify({ code: st.code, at: Date.now(), strokes: [] })); } catch (e2) {} }
+  }, 1500);
+}
 function peerOk() {
   if (typeof window.Peer !== "function") { lobbyMsg("Couldn't load the connection library. Check your internet connection and reload the page.", true); return false; }
   return true;
@@ -569,18 +605,21 @@ function resetRoomState() {
   st.players.clear(); st.guests.clear(); st.strokes = []; st.pending.clear(); st.hidden.clear(); st.myStack = [];
   st.liveBufs.clear(); st.drawing = null; st.drawnCount = 0; st.needFull = true; st.closed = false; st.hostConn = null;
 }
-function hostRoom(nick, attempt = 0) {
+function hostRoom(nick, attempt = 0, reopen = null) {
   if (!peerOk()) return;
-  setBusy(true); lobbyMsg("Setting up your room…");
-  const code = newCode();
+  setBusy(true); lobbyMsg(reopen ? "Reopening room " + reopen.code.toUpperCase() + "…" : "Setting up your room…");
+  const code = reopen ? reopen.code : newCode();
   const peer = new Peer(PEER_PREFIX + code, { debug: 0 });
   let opened = false;
   peer.on("open", (id) => {
+    if (opened) { if (!st.closed) setStatus("You're hosting. Keep this tab open.", false); return; } // reconnected
     opened = true;
     resetRoomState();
     st.peer = peer; st.isHost = true; st.myId = id;
     st.players.set(id, { id, nick, color: CURSOR_COLORS[0], host: true, cursor: null });
+    if (reopen && Array.isArray(reopen.strokes)) for (const raw of reopen.strokes) { const s = cleanStroke(raw, MAX_PTS + 2); if (s) { s.owner = raw.owner === id ? id : ""; st.strokes.push(s); } }
     enterStudio(code, nick);
+    scheduleHostSave();
     setBusy(false);
   });
   peer.on("connection", (conn) => {
@@ -603,6 +642,7 @@ function hostRoom(nick, attempt = 0) {
     const type = err && err.type;
     if (!opened) {
       try { peer.destroy(); } catch (e) {}
+      if (type === "unavailable-id" && reopen) { setBusy(false); joinRoom(code, nick); return; } // the room is still open somewhere: join it
       if (type === "unavailable-id" && attempt < 3) { hostRoom(nick, attempt + 1); return; }
       setBusy(false);
       lobbyMsg(type === "network" || type === "server-error" || type === "socket-error"
@@ -613,18 +653,31 @@ function hostRoom(nick, attempt = 0) {
     }
   });
 }
-function joinRoom(code, nick) {
+const JOIN_TRIES = 4;
+function joinRoom(code, nick, attempt = 1) {
   if (!peerOk()) return;
-  setBusy(true); lobbyMsg("Looking for room " + code.toUpperCase() + "…");
+  setBusy(true);
+  lobbyMsg(attempt === 1 ? "Looking for room " + code.toUpperCase() + "…" : "Still looking for room " + code.toUpperCase() + " (try " + attempt + " of " + JOIN_TRIES + ")…");
   const peer = new Peer({ debug: 0 });
-  let welcomed = false, failed = false;
+  let welcomed = false, failed = false, connecting = false;
   const fail = (t) => {
     if (failed || welcomed) return; failed = true;
     clearTimeout(timer); setBusy(false); lobbyMsg(t, true);
     try { peer.destroy(); } catch (e) {}
+    const h = loadHosted();
+    if (h && h.code === code) { $("reopenBtn").hidden = false; $("reopenBtn").textContent = "Reopen my room " + code.toUpperCase(); }
   };
-  const timer = setTimeout(() => fail("Couldn't connect to room " + code.toUpperCase() + ". Check the code, and make sure the host still has the room open."), 15000);
+  const retry = () => {
+    if (failed || welcomed) return; failed = true;
+    clearTimeout(timer);
+    try { peer.destroy(); } catch (e) {}
+    setTimeout(() => joinRoom(code, nick, attempt + 1), 2500);
+  };
+  // The room was found but no direct connection opened: usually a network that blocks peer-to-peer.
+  const timer = setTimeout(() => fail("Found room " + code.toUpperCase() + " but couldn't connect to the host. One of your networks may block direct connections; try switching to mobile data or another Wi-Fi."), 20000);
   peer.on("open", () => {
+    if (connecting) return; // reconnected to the server; the room connection is already set up
+    connecting = true;
     const conn = peer.connect(PEER_PREFIX + code, { reliable: true });
     conn.on("open", () => { try { conn.send({ t: "hello", nick }); } catch (e) {} });
     conn.on("data", (d) => {
@@ -648,13 +701,22 @@ function joinRoom(code, nick) {
   peer.on("disconnected", () => { if (!peer.destroyed && st.peer === peer) { try { peer.reconnect(); } catch (e) {} } });
   peer.on("error", (err) => {
     const type = err && err.type;
-    if (type === "peer-unavailable") fail("No room found with code " + code.toUpperCase() + ". Check the code, or ask the host if their tab is still open.");
+    if (type === "peer-unavailable") {
+      if (attempt < JOIN_TRIES) retry();
+      else fail("No room found with code " + code.toUpperCase() + ". Ask the host to check that their room page is still open, or to host a new room and send you the new code.");
+    }
     else if (!welcomed) fail(type === "network" || type === "server-error" || type === "socket-error"
       ? "Couldn't reach the connection server. Check your internet and try again."
       : "Couldn't join (" + (type || "unknown error") + "). Try again.");
   });
 }
 $("hostBtn").addEventListener("click", () => { const nick = getNick(); if (nick) hostRoom(nick); });
+$("reopenBtn").addEventListener("click", () => {
+  const nick = getNick(); if (!nick) return;
+  const h = loadHosted();
+  if (!h) { $("reopenBtn").hidden = true; lobbyMsg("That room can't be reopened any more. Host a new room instead.", true); return; }
+  hostRoom(nick, 0, h);
+});
 $("joinForm").addEventListener("submit", (e) => {
   e.preventDefault();
   const nick = getNick(); if (!nick) return;
@@ -680,14 +742,15 @@ function roomClosed(text) {
   st.closed = true; st.drawing = null; st.liveBufs.clear();
   for (const p of st.players.values()) p.cursor = null;
   renderCursors(); markOverlay();
-  $("closedMsg").textContent = text + " You can still save the drawing.";
+  $("closedMsg").textContent = text + " You can still save the drawing. If the host reopens the room, go back to the lobby and join again.";
   $("closedBox").hidden = false;
   setStatus("Room closed", true);
 }
 function leaveRoom() {
   const peer = st.peer;
   st.peer = null; st.inRoom = false; st.closed = true;
-  if (st.isHost) for (const c of st.guests.values()) { try { c.close(); } catch (e) {} }
+  if (st.isHost) { clearTimeout(saveTimer); store("scribble.hosted", null); for (const c of st.guests.values()) { try { c.close(); } catch (e) {} } }
+  $("reopenBtn").hidden = true;
   if (peer) { try { peer.destroy(); } catch (e) {} }
   $("cursors").textContent = ""; cursorEls.clear();
   try { history.replaceState(null, "", location.pathname + location.search); } catch (e) {}
@@ -763,17 +826,17 @@ function addStroke(s) {
   st.strokes.push(s);
   st.pending.delete(s.id);
   for (const [pid, b] of st.liveBufs) if (b.sid === s.id) st.liveBufs.delete(pid);
-  markBoard(); markOverlay();
+  markBoard(); markOverlay(); scheduleHostSave();
 }
 function removeStroke(id) {
   const i = st.strokes.findIndex((x) => x.id === id);
   if (i >= 0) { st.strokes.splice(i, 1); st.needFull = true; }
   st.hidden.delete(id);
-  markBoard();
+  markBoard(); scheduleHostSave();
 }
 function clearAll() {
   st.strokes = []; st.pending.clear(); st.hidden.clear(); st.myStack = []; st.liveBufs.clear();
-  st.needFull = true; markBoard(); markOverlay();
+  st.needFull = true; markBoard(); markOverlay(); scheduleHostSave();
 }
 
 // ---------- canvases ----------
@@ -993,9 +1056,16 @@ function prefillFromHash() {
   if (!c || st.inRoom) return;
   $("code").value = c.toUpperCase();
   $("joinBtn").textContent = "Join " + c.toUpperCase();
+  const h = loadHosted();
+  if (h && h.code === c) {
+    $("reopenBtn").hidden = false; $("reopenBtn").textContent = "Reopen my room " + c.toUpperCase();
+    lobbyMsg("You were hosting room " + c.toUpperCase() + ". Reopen it so your friends can get back in.");
+    return;
+  }
   if ($("nick").value.trim()) lobbyMsg("You've been invited to room " + c.toUpperCase() + ". Press Join.");
   else { lobbyMsg("You've been invited to room " + c.toUpperCase() + ". Type your name and press Join."); $("nick").focus(); }
 }
+if (location.hostname === "localhost") window.__scribble = st; // debugging aid for local testing only
 buildToolbar();
 drawSpecimen();
 if (document.fonts && document.fonts.ready) document.fonts.ready.then(drawSpecimen);
