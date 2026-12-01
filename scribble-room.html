@@ -1,0 +1,1023 @@
+<title>Scribble Room</title>
+<meta name="claude:viewport-fit-sides" content="cover">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,600;12..96,800&family=DM+Sans:wght@400;500;600&family=JetBrains+Mono:wght@500;700&display=swap">
+<style>
+/* Layout: lobby = two columns (join card + brush specimen sheet); studio = header strip, tool rail, paper stage that fits the screen. */
+:root {
+  --bg: #e9ecf2;
+  --surface: #ffffff;
+  --surface-2: #f3f5f9;
+  --ink: #181b23;
+  --muted: #5a6072;
+  --line: #d3d8e2;
+  --accent: #2f4dff;
+  --accent-ink: #ffffff;
+  --accent-soft: #e3e8ff;
+  --danger: #d6293e;
+  --paper: #fffdf8;          /* the drawing paper stays light in both themes */
+  --paper-grid: rgba(40, 60, 120, 0.06);
+  --shadow: 0 1px 2px rgba(20, 24, 40, .06), 0 8px 24px rgba(20, 24, 40, .08);
+  --font-display: "Bricolage Grotesque", "Segoe UI", system-ui, sans-serif;
+  --font-body: "DM Sans", "Segoe UI", system-ui, sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, "Cascadia Mono", Consolas, monospace;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    --bg: #12141a; --surface: #1b1e27; --surface-2: #232733; --ink: #eceef5; --muted: #9aa1b4;
+    --line: #2f3443; --accent: #8096ff; --accent-ink: #0d1020; --accent-soft: #262d4d; --danger: #ff6b7c;
+    --shadow: 0 1px 2px rgba(0,0,0,.3), 0 8px 24px rgba(0,0,0,.35);
+    color-scheme: dark;
+  }
+}
+:root[data-theme="dark"] {
+  --bg: #12141a; --surface: #1b1e27; --surface-2: #232733; --ink: #eceef5; --muted: #9aa1b4;
+  --line: #2f3443; --accent: #8096ff; --accent-ink: #0d1020; --accent-soft: #262d4d; --danger: #ff6b7c;
+  --shadow: 0 1px 2px rgba(0,0,0,.3), 0 8px 24px rgba(0,0,0,.35);
+  color-scheme: dark;
+}
+html, body { height: 100%; }
+body {
+  background: var(--bg); color: var(--ink); font-family: var(--font-body); font-size: 15px;
+  padding-left: max(16px, env(safe-area-inset-left, 0px));
+  padding-right: max(16px, env(safe-area-inset-right, 0px));
+  box-sizing: border-box; overflow: hidden;
+}
+*, *::before, *::after { box-sizing: border-box; }
+[hidden] { display: none !important; }
+button, input { font: inherit; color: inherit; }
+button { cursor: pointer; }
+:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+#app { height: 100%; display: flex; flex-direction: column; }
+
+/* ---------- Lobby ---------- */
+#lobby { flex: 1; min-height: 0; overflow-y: auto; display: grid; grid-template-columns: minmax(0, 420px) minmax(0, 1fr); gap: 40px; align-items: center; padding-block: 32px; max-width: 1180px; width: 100%; margin: 0 auto; }
+.brand { display: flex; flex-direction: column; gap: 14px; }
+.brand h1 { font-family: var(--font-display); font-weight: 800; font-size: clamp(40px, 6vw, 64px); line-height: .92; letter-spacing: -0.03em; margin: 0; text-wrap: balance; }
+.brand h1 .squiggle { color: var(--accent); }
+.brand p { margin: 0; color: var(--muted); line-height: 1.5; max-width: 38ch; }
+.card { background: var(--surface); border: 1px solid var(--line); border-radius: 18px; padding: 20px; display: flex; flex-direction: column; gap: 16px; box-shadow: var(--shadow); }
+.field { display: flex; flex-direction: column; gap: 6px; }
+.field label { font-size: 12px; font-weight: 600; letter-spacing: .06em; text-transform: uppercase; color: var(--muted); }
+.field input { background: var(--surface-2); border: 1px solid var(--line); border-radius: 10px; padding: 11px 12px; min-width: 0; width: 100%; }
+.code-input { font-family: var(--font-mono); font-weight: 700; letter-spacing: .3em; text-transform: uppercase; }
+.row { display: flex; gap: 10px; align-items: stretch; flex-wrap: wrap; }
+.row > .field { flex: 1 1 160px; min-width: 0; }
+.btn { border: 1px solid var(--line); background: var(--surface-2); border-radius: 10px; padding: 11px 16px; font-weight: 600; display: inline-flex; align-items: center; justify-content: center; gap: 8px; white-space: nowrap; }
+.btn:hover { border-color: var(--muted); }
+.btn.primary { background: var(--accent); color: var(--accent-ink); border-color: transparent; }
+.btn.primary:hover { filter: brightness(1.08); }
+.btn:disabled { opacity: .5; cursor: not-allowed; }
+.divider { display: flex; align-items: center; gap: 10px; color: var(--muted); font-size: 12px; text-transform: uppercase; letter-spacing: .08em; }
+.divider::before, .divider::after { content: ""; flex: 1; height: 1px; background: var(--line); }
+.msg { font-size: 13px; line-height: 1.45; color: var(--muted); min-height: 1.2em; }
+.msg.err { color: var(--danger); }
+.specimen { background: var(--paper); border-radius: 18px; border: 1px solid var(--line); box-shadow: var(--shadow); padding: 18px; display: flex; flex-direction: column; gap: 8px; min-width: 0; }
+.specimen-head { display: flex; justify-content: space-between; align-items: baseline; color: #3b4152; font-size: 12px; letter-spacing: .08em; text-transform: uppercase; font-weight: 600; gap: 8px; flex-wrap: wrap; }
+.specimen canvas { width: 100%; height: auto; display: block; }
+
+/* ---------- Studio ---------- */
+#studio { flex: 1; min-height: 0; display: flex; flex-direction: column; gap: 10px; padding-block: 10px; }
+.topbar { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.ticket { display: inline-flex; align-items: center; gap: 10px; background: var(--surface); border: 1px dashed var(--muted); border-radius: 12px; padding: 6px 6px 6px 12px; }
+.ticket small { font-size: 10px; letter-spacing: .1em; text-transform: uppercase; color: var(--muted); font-weight: 600; }
+.ticket b { font-family: var(--font-mono); font-size: 18px; letter-spacing: .22em; }
+.ticket .btn { padding: 6px 10px; font-size: 13px; }
+.people { display: flex; gap: 6px; flex-wrap: wrap; flex: 1; min-width: 0; }
+.chip { display: inline-flex; align-items: center; gap: 6px; padding: 5px 10px 5px 6px; border-radius: 999px; background: var(--surface); border: 1px solid var(--line); font-size: 13px; max-width: 200px; }
+.chip i { width: 14px; height: 14px; border-radius: 50%; flex: none; box-shadow: inset 0 0 0 2px rgba(255,255,255,.5); }
+.chip span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.chip em { font-style: normal; color: var(--muted); font-size: 11px; }
+.status { font-size: 12px; color: var(--muted); }
+.status.warn { color: var(--danger); }
+.workspace { flex: 1; min-height: 0; display: flex; gap: 10px; }
+.rail { display: flex; flex-direction: column; gap: 10px; width: 212px; flex: none; overflow-y: auto; background: var(--surface); border: 1px solid var(--line); border-radius: 16px; padding: 12px; }
+.rail h3 { margin: 0; font-size: 11px; letter-spacing: .1em; text-transform: uppercase; color: var(--muted); font-weight: 600; }
+.group { display: flex; flex-direction: column; gap: 8px; }
+.tools { display: grid; grid-template-columns: repeat(4, 1fr); gap: 6px; }
+.tool { aspect-ratio: 1; border-radius: 10px; border: 1px solid var(--line); background: var(--surface-2); display: grid; place-items: center; padding: 0; position: relative; }
+.tool svg { width: 22px; height: 22px; }
+.tool[aria-pressed="true"] { background: var(--accent); color: var(--accent-ink); border-color: transparent; }
+.tool kbd { position: absolute; right: 3px; bottom: 1px; font-size: 9px; font-family: var(--font-mono); opacity: .55; }
+.toolname { font-size: 13px; font-weight: 600; }
+.swatches { display: grid; grid-template-columns: repeat(6, 1fr); gap: 6px; }
+.sw { aspect-ratio: 1; border-radius: 8px; border: 1px solid rgba(0,0,0,.15); padding: 0; }
+.sw[aria-pressed="true"] { outline: 2px solid var(--ink); outline-offset: 2px; }
+.custom { display: flex; align-items: center; gap: 8px; font-size: 13px; color: var(--muted); }
+.custom input[type=color] { width: 36px; height: 28px; border: 1px solid var(--line); border-radius: 8px; padding: 0; background: none; }
+.slider { display: flex; flex-direction: column; gap: 4px; }
+.slider div { display: flex; justify-content: space-between; font-size: 12px; color: var(--muted); font-variant-numeric: tabular-nums; }
+.slider input { width: 100%; accent-color: var(--accent); }
+.preview { height: 46px; border-radius: 10px; background: var(--paper); border: 1px solid var(--line); }
+.preview canvas { width: 100%; height: 100%; display: block; }
+.actions { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; }
+.actions .btn { padding: 9px 8px; font-size: 13px; }
+.btn.danger:hover { color: var(--danger); border-color: var(--danger); }
+.stage-wrap { flex: 1; min-width: 0; min-height: 0; display: grid; place-items: center; position: relative; }
+.stage { position: relative; background: var(--paper); border-radius: 6px; box-shadow: var(--shadow); overflow: hidden;
+  background-image: linear-gradient(var(--paper-grid) 1px, transparent 1px), linear-gradient(90deg, var(--paper-grid) 1px, transparent 1px); background-size: 32px 32px; }
+.stage canvas { position: absolute; inset: 0; width: 100%; height: 100%; touch-action: none; }
+#cursors { position: absolute; inset: 0; pointer-events: none; overflow: hidden; }
+.cursor { position: absolute; left: 0; top: 0; will-change: transform; transition: transform 60ms linear; }
+.cursor svg { display: block; width: 20px; height: 20px; filter: drop-shadow(0 1px 1px rgba(0,0,0,.35)); }
+.cursor span { position: absolute; left: 16px; top: 16px; padding: 2px 7px; border-radius: 6px; color: #fff; font-size: 12px; font-weight: 600; white-space: nowrap; max-width: 160px; overflow: hidden; text-overflow: ellipsis; }
+.toast { position: fixed; left: 50%; bottom: calc(20px + env(safe-area-inset-bottom, 0px)); transform: translateX(-50%); background: var(--ink); color: var(--bg); padding: 9px 14px; border-radius: 10px; font-size: 13px; font-weight: 600; z-index: 20; }
+
+@media (max-width: 820px) {
+  #lobby { grid-template-columns: minmax(0, 1fr); gap: 24px; align-items: start; }
+  .workspace { flex-direction: column-reverse; }
+  .rail { width: 100%; flex-direction: row; overflow-x: auto; overflow-y: hidden; padding: 10px; gap: 14px; }
+  .rail .group { flex: none; }
+  .tools { grid-template-columns: repeat(10, 38px); }
+  .swatches { grid-template-columns: repeat(9, 26px); }
+  .rail .preview, .rail .toolname { display: none; }
+  .slider { width: 130px; }
+  .actions { grid-template-columns: repeat(4, auto); align-content: center; }
+  .ticket b { font-size: 15px; }
+}
+@media (prefers-reduced-motion: reduce) { .cursor { transition: none; } }
+</style>
+
+<div id="app">
+  <section id="lobby" aria-label="Lobby">
+    <div class="brand">
+      <h1>Scribble<br><span class="squiggle">Room</span></h1>
+      <p>One shared sheet of paper. Host a room, send the six-letter code to your friends, and draw together. Everyone gets their own cursor color.</p>
+      <div class="card">
+        <div class="field">
+          <label for="nick">Your name</label>
+          <input id="nick" maxlength="20" placeholder="e.g. Sam" autocomplete="nickname">
+        </div>
+        <button class="btn primary" id="hostBtn" type="button">Host a new room</button>
+        <div class="divider">or join a friend</div>
+        <form class="row" id="joinForm">
+          <div class="field">
+            <label for="code">Room code</label>
+            <input id="code" class="code-input" maxlength="6" placeholder="ABC123" autocomplete="off" spellcheck="false">
+          </div>
+          <button class="btn" id="joinBtn" type="submit" style="align-self:flex-end">Join room</button>
+        </form>
+        <div class="msg" id="lobbyMsg" role="status"></div>
+      </div>
+    </div>
+    <div class="specimen" aria-label="Brush samples">
+      <div class="specimen-head"><span>Brush box</span><span>10 tools · 18 inks · sizes 1–80 px</span></div>
+      <canvas id="specimen" width="1200" height="760"></canvas>
+    </div>
+  </section>
+
+  <section id="studio" hidden aria-label="Drawing room">
+    <div class="topbar">
+      <div class="ticket" title="Share this code with friends">
+        <div><small>Room</small><br><b id="roomCode">------</b></div>
+        <button class="btn" id="copyCode" type="button">Copy code</button>
+      </div>
+      <div class="people" id="people" aria-label="People in this room"></div>
+      <span class="status" id="status" role="status"></span>
+      <button class="btn" id="leaveBtn" type="button">Leave</button>
+    </div>
+    <div class="workspace">
+      <aside class="rail" aria-label="Tools">
+        <div class="group">
+          <h3>Tools</h3>
+          <div class="tools" id="tools"></div>
+          <div class="toolname" id="toolName">Pen</div>
+        </div>
+        <div class="group">
+          <h3>Ink</h3>
+          <div class="swatches" id="swatches"></div>
+          <label class="custom" for="customColor"><input type="color" id="customColor" value="#2f4dff"> Custom color</label>
+        </div>
+        <div class="group">
+          <div class="slider"><div><label for="size">Size</label><span id="sizeVal">8 px</span></div><input type="range" id="size" min="1" max="80" value="8"></div>
+          <div class="slider"><div><label for="opacity">Opacity</label><span id="opVal">100%</span></div><input type="range" id="opacity" min="10" max="100" value="100"></div>
+          <div class="preview"><canvas id="preview" width="360" height="92"></canvas></div>
+        </div>
+        <div class="group">
+          <h3>Sheet</h3>
+          <div class="actions">
+            <button class="btn" id="undoBtn" type="button" title="Undo your last stroke (Ctrl+Z)">Undo</button>
+            <button class="btn" id="saveBtn" type="button">Save PNG</button>
+            <button class="btn danger" id="clearBtn" type="button">Clear all</button>
+            <button class="btn" id="confirmClear" type="button" hidden>Yes, clear</button>
+          </div>
+        </div>
+      </aside>
+      <div class="stage-wrap" id="stageWrap">
+        <div class="stage" id="stage">
+          <canvas id="board"></canvas>
+          <canvas id="overlay"></canvas>
+          <div id="cursors"></div>
+        </div>
+      </div>
+    </div>
+  </section>
+</div>
+<div class="toast" id="toast" hidden></div>
+
+<script>
+(() => {
+"use strict";
+// ---------- constants ----------
+const W = 1600, H = 1000;
+const CODE_RE = /^[a-z0-9]{6}$/;
+const ID_RE = /^[a-z0-9]{6,24}$/;
+const HEX_RE = /^#[0-9a-f]{6}$/i;
+const CODE_CHARS = "abcdefghjkmnpqrstuvwxyz23456789";
+const CURSOR_COLORS = ["#e6194b","#3cb44b","#4363d8","#f58231","#911eb4","#00a3a3","#f032e6","#9a6324","#7a7a00","#1b2a8a","#d49b00","#ff5c8a"];
+const INKS = ["#1b1b1f","#5b5f6b","#ffffff","#e63946","#ff8c42","#ffd23f","#8ac926","#2a9d8f","#1982c4","#0b3954","#6a4c93","#ff70a6","#8d5524","#3bceac","#f4a261","#c1121f","#b8c0ff","#000000"];
+const TOOLS = {
+  pen:      { name: "Pen",        key: "p", icon: '<path d="M4 20l3-1 11-11-2-2L5 17z"/><path d="M14 6l2-2 4 4-2 2"/>' },
+  marker:   { name: "Marker",     key: "m", icon: '<path d="M6 18l-2 2h5l1-1"/><path d="M8 16l-2-2 9-9 4 4-9 9z"/><path d="M13 7l4 4"/>' },
+  brush:    { name: "Calligraphy",key: "b", icon: '<path d="M14 4l6 6-8 8-6-6z"/><path d="M6 12l-2 8 8-2"/>' },
+  spray:    { name: "Spray",      key: "s", icon: '<rect x="7" y="10" width="8" height="11" rx="2"/><path d="M9 10V7h4v3"/><circle cx="18" cy="5" r=".6"/><circle cx="20" cy="8" r=".6"/><circle cx="17" cy="8" r=".6"/><circle cx="20" cy="4" r=".6"/>' },
+  crayon:   { name: "Crayon",     key: "c", icon: '<path d="M5 19l2-6 8-8 4 4-8 8z"/><path d="M7 13l4 4"/><path d="M4 21l1-2"/>' },
+  neon:     { name: "Neon",       key: "n", icon: '<path d="M13 2L5 13h6l-1 9 8-12h-6z"/>' },
+  eraser:   { name: "Eraser",     key: "e", icon: '<path d="M4 16l9-9 6 6-6 6H8z"/><path d="M9 11l6 6"/><path d="M13 19h7"/>' },
+  line:     { name: "Line",       key: "l", icon: '<path d="M5 19L19 5"/>' },
+  rect:     { name: "Rectangle",  key: "r", icon: '<rect x="4" y="6" width="16" height="12" rx="1"/>' },
+  ellipse:  { name: "Ellipse",    key: "o", icon: '<ellipse cx="12" cy="12" rx="8" ry="6"/>' },
+};
+const SHAPES = new Set(["line","rect","ellipse"]);
+const PRESENCE_BUDGET = 3600;     // bytes; hard limit is 4096
+const LIVE_WINDOW = 60;           // points sent per live update
+const RELAY_CHUNK = 90;           // points per relayed guest chunk
+const DOC_CHUNK = 4000;           // points per saved stroke doc
+
+// ---------- helpers ----------
+const $ = (id) => document.getElementById(id);
+const enc = new TextEncoder();
+const bytes = (o) => enc.encode(JSON.stringify(o)).length;
+const clamp = (v, a, b) => Math.min(b, Math.max(a, v));
+const rid = (n = 12) => { let s = ""; const a = crypto.getRandomValues(new Uint8Array(n)); for (const b of a) s += "abcdefghijklmnopqrstuvwxyz0123456789"[b % 36]; return s; };
+const newCode = () => { let s = ""; const a = crypto.getRandomValues(new Uint8Array(6)); for (const b of a) s += CODE_CHARS[b % CODE_CHARS.length]; return s; };
+function mulberry(seed) { let a = seed >>> 0; return () => { a |= 0; a = (a + 0x6D2B79F5) | 0; let t = Math.imul(a ^ (a >>> 15), 1 | a); t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t; return ((t ^ (t >>> 14)) >>> 0) / 4294967296; }; }
+function store(k, v) { try { if (v == null) localStorage.removeItem(k); else localStorage.setItem(k, v); } catch (e) {} }
+function load(k) { try { return localStorage.getItem(k); } catch (e) { return null; } }
+let toastTimer = 0;
+function toast(t) { const el = $("toast"); el.textContent = t; el.hidden = false; clearTimeout(toastTimer); toastTimer = setTimeout(() => { el.hidden = true; }, 1800); }
+function copyText(t) {
+  try { return navigator.clipboard.writeText(t).then(() => true, () => false); } catch (e) { return Promise.resolve(false); }
+}
+
+// Sanitise any stroke that came from presence or the store.
+function cleanStroke(s, maxPts) {
+  if (!s || typeof s !== "object") return null;
+  if (typeof s.id !== "string" || !ID_RE.test(s.id)) return null;
+  if (!Object.prototype.hasOwnProperty.call(TOOLS, s.tool)) return null;
+  if (typeof s.color !== "string" || !HEX_RE.test(s.color)) return null;
+  if (!Array.isArray(s.pts) || s.pts.length < 2 || s.pts.length % 2 || s.pts.length > maxPts * 2) return null;
+  const pts = new Array(s.pts.length);
+  for (let i = 0; i < s.pts.length; i++) { const v = s.pts[i]; if (typeof v !== "number" || !isFinite(v)) return null; pts[i] = Math.round(clamp(v, -200, i % 2 ? H + 200 : W + 200)); }
+  return {
+    id: s.id, tool: s.tool, color: s.color.toLowerCase(), pts,
+    size: clamp(Number(s.size) || 4, 1, 80),
+    alpha: clamp(Number(s.alpha) || 1, 0.05, 1),
+    seed: (Number(s.seed) >>> 0) || 1,
+    t: typeof s.t === "number" && isFinite(s.t) ? s.t : 0,
+    peer: typeof s.peer === "string" ? s.peer.slice(0, 64) : "",
+  };
+}
+
+// ---------- brush rendering (world coordinates) ----------
+function tracePath(ctx, p) {
+  const n = p.length / 2;
+  ctx.beginPath();
+  ctx.moveTo(p[0], p[1]);
+  if (n === 1) { ctx.lineTo(p[0] + 0.01, p[1]); return; }
+  for (let i = 1; i < n - 1; i++) {
+    const x = p[2*i], y = p[2*i+1], nx = p[2*i+2], ny = p[2*i+3];
+    ctx.quadraticCurveTo(x, y, (x + nx) / 2, (y + ny) / 2);
+  }
+  ctx.lineTo(p[2*n-2], p[2*n-1]);
+}
+function drawStroke(ctx, s, scale, opts) {
+  const p = s.pts, size = s.size, live = opts && opts.live;
+  ctx.save();
+  ctx.lineCap = "round"; ctx.lineJoin = "round";
+  ctx.globalAlpha = s.alpha;
+  ctx.strokeStyle = s.color; ctx.fillStyle = s.color;
+  switch (s.tool) {
+    case "pen":
+      ctx.lineWidth = size; tracePath(ctx, p); ctx.stroke(); break;
+    case "marker":
+      ctx.globalAlpha = s.alpha * 0.45; ctx.lineWidth = size * 1.8; ctx.lineCap = "square"; tracePath(ctx, p); ctx.stroke(); break;
+    case "eraser":
+      if (live) { ctx.strokeStyle = "#fffdf8"; ctx.globalAlpha = 1; }
+      else { ctx.globalCompositeOperation = "destination-out"; ctx.globalAlpha = 1; ctx.strokeStyle = "#000"; }
+      ctx.lineWidth = size * 1.5; tracePath(ctx, p); ctx.stroke(); break;
+    case "neon":
+      ctx.shadowColor = s.color; ctx.shadowBlur = size * 1.6 * scale; ctx.lineWidth = size;
+      tracePath(ctx, p); ctx.stroke(); ctx.stroke();
+      ctx.shadowBlur = 0; ctx.strokeStyle = "#ffffff"; ctx.globalAlpha = s.alpha * 0.85; ctx.lineWidth = Math.max(1, size * 0.32); ctx.stroke(); break;
+    case "brush": {
+      const a = -Math.PI / 4, ox = Math.cos(a) * size / 2, oy = Math.sin(a) * size / 2;
+      const n = p.length / 2;
+      ctx.beginPath();
+      if (n === 1) { ctx.lineWidth = Math.max(1, size * 0.15); ctx.moveTo(p[0] + ox, p[1] + oy); ctx.lineTo(p[0] - ox, p[1] - oy); ctx.stroke(); break; }
+      for (let i = 0; i < n - 1; i++) {
+        const x0 = p[2*i], y0 = p[2*i+1], x1 = p[2*i+2], y1 = p[2*i+3];
+        const A = [x0+ox, y0+oy], B = [x1+ox, y1+oy], C = [x1-ox, y1-oy], D = [x0-ox, y0-oy];
+        const cross = (B[0]-A[0]) * (D[1]-A[1]) - (B[1]-A[1]) * (D[0]-A[0]);
+        const q = cross >= 0 ? [A,B,C,D] : [A,D,C,B];
+        ctx.moveTo(q[0][0], q[0][1]); ctx.lineTo(q[1][0], q[1][1]); ctx.lineTo(q[2][0], q[2][1]); ctx.lineTo(q[3][0], q[3][1]); ctx.closePath();
+      }
+      ctx.fill("nonzero");
+      ctx.lineWidth = 1; ctx.stroke();
+      break;
+    }
+    case "spray": {
+      const rnd = mulberry(s.seed), n = p.length / 2, R = size * 1.3, dot = Math.max(1, size / 14);
+      const per = Math.round(6 + size * 0.7), gap = Math.max(3, size * 0.6);
+      const puff = (cx, cy) => {
+        for (let k = 0; k < per; k++) {
+          const r = R * Math.sqrt(rnd()), t = rnd() * Math.PI * 2;
+          ctx.fillRect(cx + Math.cos(t) * r, cy + Math.sin(t) * r, dot, dot);
+        }
+      };
+      puff(p[0], p[1]);
+      for (let i = 0; i < n - 1; i++) {
+        const x0 = p[2*i], y0 = p[2*i+1], x1 = p[2*i+2], y1 = p[2*i+3];
+        const steps = Math.max(1, Math.round(Math.hypot(x1 - x0, y1 - y0) / gap));
+        for (let j = 1; j <= steps; j++) puff(x0 + (x1 - x0) * j / steps, y0 + (y1 - y0) * j / steps);
+      }
+      break;
+    }
+    case "crayon": {
+      const rnd = mulberry(s.seed), n = p.length / 2, half = size / 2, grain = Math.max(1, size / 9);
+      ctx.globalAlpha = s.alpha * 0.8;
+      const stamp = (x, y) => {
+        const count = Math.round(4 + size * 0.9);
+        for (let k = 0; k < count; k++) {
+          if (rnd() < 0.3) continue;
+          ctx.fillRect(x + (rnd() * 2 - 1) * half, y + (rnd() * 2 - 1) * half * 0.9, grain, grain * (0.6 + rnd()));
+        }
+      };
+      if (n === 1) stamp(p[0], p[1]);
+      for (let i = 0; i < n - 1; i++) {
+        const x0 = p[2*i], y0 = p[2*i+1], x1 = p[2*i+2], y1 = p[2*i+3];
+        const d = Math.hypot(x1 - x0, y1 - y0), steps = Math.max(1, Math.ceil(d / Math.max(1.6, size / 6)));
+        for (let j = 0; j < steps; j++) stamp(x0 + (x1 - x0) * j / steps, y0 + (y1 - y0) * j / steps);
+      }
+      break;
+    }
+    case "line": case "rect": case "ellipse": {
+      const [x0, y0] = p, x1 = p[p.length - 2], y1 = p[p.length - 1];
+      ctx.lineWidth = size; ctx.beginPath();
+      if (s.tool === "line") { ctx.moveTo(x0, y0); ctx.lineTo(x1, y1); }
+      else if (s.tool === "rect") { ctx.lineJoin = "miter"; ctx.rect(Math.min(x0, x1), Math.min(y0, y1), Math.abs(x1 - x0), Math.abs(y1 - y0)); }
+      else { ctx.ellipse((x0 + x1) / 2, (y0 + y1) / 2, Math.abs(x1 - x0) / 2 || 0.5, Math.abs(y1 - y0) / 2 || 0.5, 0, 0, Math.PI * 2); }
+      ctx.stroke(); break;
+    }
+  }
+  ctx.restore();
+}
+
+// ---------- lobby specimen sheet ----------
+function wave(x0, y, w, amp, n = 60, freq = 2) { const pts = []; for (let i = 0; i <= n; i++) { const t = i / n; pts.push(Math.round(x0 + t * w), Math.round(y + Math.sin(t * Math.PI * freq) * amp)); } return pts; }
+function drawSpecimen() {
+  const c = $("specimen"), ctx = c.getContext("2d");
+  ctx.clearRect(0, 0, c.width, c.height);
+  const rows = [
+    ["pen", "#1b1b1f", 6], ["marker", "#ffd23f", 18], ["brush", "#e63946", 18], ["spray", "#1982c4", 14], ["crayon", "#8ac926", 16],
+    ["neon", "#f032e6", 8], ["eraser", "#000000", 14],
+  ];
+  ctx.font = "600 26px 'DM Sans', system-ui, sans-serif"; ctx.textBaseline = "middle";
+  rows.forEach(([tool, color, size], i) => {
+    const y = 60 + i * 92;
+    ctx.fillStyle = "#3b4152"; ctx.fillText(TOOLS[tool].name, 24, y);
+    ctx.fillStyle = "#8a90a2"; ctx.font = "500 18px 'JetBrains Mono', monospace"; ctx.fillText(TOOLS[tool].key.toUpperCase(), 210, y);
+    ctx.font = "600 26px 'DM Sans', system-ui, sans-serif";
+    if (tool === "eraser") {
+      drawStroke(ctx, { tool: "pen", color: "#2a9d8f", size: 26, alpha: 1, seed: 1, pts: wave(280, y, 880, 16, 70, 3) }, 1);
+      drawStroke(ctx, { tool: "pen", color: "#fffdf8", size: 22, alpha: 1, seed: 1, pts: wave(520, y, 360, 30, 40, 1.5) }, 1);
+    } else {
+      drawStroke(ctx, { tool, color, size, alpha: 1, seed: 7 + i, pts: wave(280, y, 880, 22, 70, 2 + (i % 3) * 0.5) }, 1);
+    }
+  });
+  const y = 60 + 7 * 92;
+  ctx.fillStyle = "#3b4152"; ctx.fillText("Shapes", 24, y);
+  ctx.fillStyle = "#8a90a2"; ctx.font = "500 18px 'JetBrains Mono', monospace"; ctx.fillText("L R O", 210, y);
+  drawStroke(ctx, { tool: "line", color: "#6a4c93", size: 6, alpha: 1, pts: [290, y + 24, 520, y - 24] }, 1);
+  drawStroke(ctx, { tool: "rect", color: "#ff8c42", size: 6, alpha: 1, pts: [600, y - 28, 840, y + 28] }, 1);
+  drawStroke(ctx, { tool: "ellipse", color: "#0b3954", size: 6, alpha: 1, pts: [920, y - 30, 1160, y + 30] }, 1);
+}
+
+// ---------- state ----------
+const st = {
+  tool: "pen", color: "#1b1b1f", size: 8, alpha: 1,
+  nick: "", code: "", inRoom: false,
+  room: null, db: null, user: null, downloads: null, R: null, lobbyFallback: false,
+  canWrite: false, epoch: 0, myPeer: "", myColor: CURSOR_COLORS[0], colorT: 0,
+  committed: new Map(), optimistic: new Map(), hidden: new Set(),
+  drawn: [], needFull: true,
+  queue: [],           // guest strokes waiting for a host to save them
+  delQueue: [],        // guest undo requests
+  myStack: [],         // my stroke ids, newest last
+  inflight: new Set(),
+  relayed: new Set(),  // ids this tab already saved or deleted
+  saving: new Map(),   // id -> pending save promise
+  liveBufs: new Map(), // peer -> {id, stroke}
+  fading: new Map(),   // id -> {stroke, until}
+  peers: [],
+  unsubs: [],
+  drawing: null,
+};
+const caps = (async () => {
+  const c = window.claude;
+  if (!c || typeof c.use !== "function") return {};
+  const [room, db, user, downloads] = await Promise.all(["room", "db", "user", "downloads"].map((n) => c.use(n).catch(() => null)));
+  return { room, db, user, downloads };
+})();
+
+// ---------- lobby ----------
+function lobbyMsg(t, err) { const m = $("lobbyMsg"); m.textContent = t; m.classList.toggle("err", !!err); }
+function codeFromHash() { const m = /^#r-([a-z0-9]{6})$/i.exec(location.hash || ""); return m ? m[1].toLowerCase() : ""; }
+function getNick() {
+  const n = $("nick").value.trim().slice(0, 20);
+  if (!n) { lobbyMsg("Type a name first so your friends know whose cursor is whose.", true); $("nick").focus(); return null; }
+  store("scribble.nick", n); return n;
+}
+function setBusy(b) { $("hostBtn").disabled = b; $("joinBtn").disabled = b; }
+
+$("hostBtn").addEventListener("click", async () => {
+  const nick = getNick(); if (!nick) return;
+  setBusy(true); lobbyMsg("Setting up your room…");
+  try {
+    const c = await caps;
+    const code = newCode();
+    if (c.db) {
+      try { await c.db.doc("rooms/" + code).set({ code, epoch: 0, created: Date.now() }); }
+      catch (e) { lobbyMsg("You can't host here because you only have view access to this page. Ask a friend for their room code and join it instead.", true); setBusy(false); return; }
+    }
+    await enterRoom(code, nick);
+  } finally { setBusy(false); }
+});
+$("joinForm").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const nick = getNick(); if (!nick) return;
+  const code = $("code").value.trim().toLowerCase();
+  if (!CODE_RE.test(code)) { lobbyMsg("Room codes are 6 letters and numbers, like K7QM2X.", true); $("code").focus(); return; }
+  setBusy(true); lobbyMsg("Looking for room " + code.toUpperCase() + "…");
+  try {
+    const c = await caps;
+    if (c.db) {
+      let snap = null;
+      try { snap = await c.db.doc("rooms/" + code).get(); } catch (err) { snap = null; }
+      if (snap && !snap.exists) { lobbyMsg("No room found with code " + code.toUpperCase() + ". Check the code with your friend, or host a new room.", true); return; }
+    }
+    await enterRoom(code, nick);
+  } finally { setBusy(false); }
+});
+$("code").addEventListener("input", (e) => { const v = e.target.value.replace(/[^a-z0-9]/gi, "").slice(0, 6); if (v !== e.target.value) e.target.value = v; });
+
+// ---------- entering / leaving ----------
+async function enterRoom(code, nick) {
+  const c = await caps;
+  st.code = code; st.nick = nick; st.inRoom = true;
+  st.db = c.db || null; st.user = c.user || null; st.downloads = c.downloads || null; st.room = c.room || null;
+  st.committed.clear(); st.optimistic.clear(); st.hidden.clear(); st.queue = []; st.delQueue = []; st.myStack = [];
+  st.liveBufs.clear(); st.fading.clear(); st.inflight.clear(); st.relayed.clear(); st.drawn = []; st.needFull = true; st.epoch = 0;
+  st.colorT = Date.now(); st.colorPicked = false; st.presenceMirror = {};
+  st.canWrite = false;
+  if (st.db) {
+    let w = null;
+    try { w = st.user ? await st.user.can("data.write") : null; } catch (e) { w = null; }
+    st.canWrite = w !== false;
+  }
+  if (location.hash !== "#r-" + code) { try { history.replaceState(null, "", "#r-" + code); } catch (e) { location.hash = "r-" + code; } }
+  $("roomCode").textContent = code.toUpperCase();
+  $("lobby").hidden = true; $("studio").hidden = false;
+  layoutStage();
+
+  // realtime room
+  st.R = null; st.lobbyFallback = false;
+  if (st.room) {
+    try { st.R = await st.room.join("scribble-" + code); }
+    catch (e) {
+      if (e && e.code === "not_permitted") { st.R = st.room; st.lobbyFallback = true; }
+    }
+  }
+  if (st.R) {
+    const R = st.R;
+    st.unsubs.push(R.onPeers(onPeers, () => setStatus("Lost the live connection. Reload to reconnect.", true)));
+    if (R.onConnection) st.unsubs.push(R.onConnection((ok) => { if (st.inRoom && !st.drawing) setStatus(ok ? statusText() : "Reconnecting…", !ok); }));
+    pushPresence({ nick: st.nick, room: code, who: { c: st.myColor, t: st.colorT }, c: null, live: null, pend: null, del: null });
+  }
+  // persistent strokes
+  if (st.db) {
+    const roomRef = st.db.doc("rooms/" + code);
+    let strokesUnsub = null;
+    const subStrokes = () => {
+      if (strokesUnsub) strokesUnsub();
+      const q = st.db.collection("rooms/" + code + "/strokes").where("epoch", "==", st.epoch);
+      strokesUnsub = q.onSnapshot(onStrokes, () => setStatus("Saved drawings can't be loaded right now.", true));
+    };
+    st.unsubs.push(roomRef.onSnapshot((snap) => {
+      const d = snap.exists ? snap.data() : null;
+      const ep = d && typeof d.epoch === "number" ? d.epoch : 0;
+      if (ep !== st.epoch || !strokesUnsub) {
+        const changed = ep !== st.epoch;
+        st.epoch = ep;
+        if (changed) wipeLocal();
+        subStrokes();
+      }
+    }, () => {}));
+    st.unsubs.push(() => { if (strokesUnsub) strokesUnsub(); });
+  }
+  setStatus(statusText(), !st.R);
+  updateButtons();
+  renderPeople();
+}
+function statusText() {
+  if (!st.room) return "Solo mode: live drawing with friends isn't available in this view.";
+  if (!st.R) return "Couldn't connect to the room. Reload to try again.";
+  if (!st.db) return "Live only: drawings aren't saved in this view.";
+  if (!st.canWrite) return "Guest: your strokes are saved while the host is here.";
+  return "";
+}
+function setStatus(t, warn) { const s = $("status"); s.textContent = t; s.classList.toggle("warn", !!warn); }
+function updateButtons() {
+  $("clearBtn").disabled = !st.canWrite;
+  $("clearBtn").title = st.canWrite ? "Clear the sheet for everyone" : "Only people with edit access can clear the sheet";
+  $("saveBtn").hidden = !st.downloads;
+}
+function leaveRoom() {
+  for (const u of st.unsubs.splice(0)) { try { u(); } catch (e) {} }
+  if (st.R) {
+    if (st.lobbyFallback) st.R.presence({ room: null, c: null, live: null, pend: null, del: null }).catch(() => {});
+    else if (st.R.leave) st.R.leave().catch(() => {});
+  }
+  st.R = null; st.inRoom = false; st.peers = []; st.presenceMirror = {};
+  $("cursors").textContent = "";
+  try { history.replaceState(null, "", location.pathname + location.search); } catch (e) { location.hash = ""; }
+  $("studio").hidden = true; $("lobby").hidden = false;
+  $("code").value = st.code.toUpperCase();
+  lobbyMsg("You left room " + st.code.toUpperCase() + ".");
+}
+$("leaveBtn").addEventListener("click", leaveRoom);
+$("copyCode").addEventListener("click", () => {
+  const t = st.code.toUpperCase();
+  copyText(t).then((ok) => toast(ok ? "Code " + t + " copied" : "Room code: " + t));
+});
+
+// ---------- presence ----------
+st.presenceMirror = {};
+function pushPresence(patch) {
+  if (!st.R) return;
+  const merged = Object.assign({}, st.presenceMirror, patch);
+  for (const k of Object.keys(merged)) if (merged[k] === null) delete merged[k];
+  if (bytes(merged) > 4000) return; // never send an over-limit patch
+  st.presenceMirror = merged;
+  st.R.presence(patch).catch(() => {});
+}
+// Build live + pend + del under the byte budget.
+function syncStrokePresence() {
+  if (!st.R) return;
+  const base = Object.assign({}, st.presenceMirror); delete base.live; delete base.pend; delete base.del;
+  const patch = { live: null, pend: null, del: null };
+  const d = st.drawing;
+  if (d) {
+    const n = d.stroke.pts.length / 2;
+    const off = SHAPES.has(d.stroke.tool) ? 0 : Math.max(0, n - LIVE_WINDOW);
+    patch.live = { id: d.stroke.id, tool: d.stroke.tool, color: d.stroke.color, size: d.stroke.size, alpha: d.stroke.alpha, seed: d.stroke.seed, off, pts: d.stroke.pts.slice(off * 2) };
+  }
+  if (st.delQueue.length) patch.del = st.delQueue.slice(-20);
+  const pend = [];
+  for (const s of st.queue) {
+    const cand = { id: s.id, tool: s.tool, color: s.color, size: s.size, alpha: s.alpha, seed: s.seed, t: s.t, pts: s.pts };
+    const trial = Object.assign({}, base, patch, { pend: pend.concat([cand]) });
+    for (const k of Object.keys(trial)) if (trial[k] === null) delete trial[k];
+    if (bytes(trial) > PRESENCE_BUDGET) break;
+    pend.push(cand);
+  }
+  if (pend.length) patch.pend = pend;
+  pushPresence(patch);
+}
+
+// ---------- peers ----------
+function onPeers(change) {
+  let peers = change.peers;
+  if (st.lobbyFallback) peers = peers.filter((p) => p.sameTab || (p.presence && p.presence.room === st.code));
+  st.peers = peers;
+  const me = peers.find((p) => p.sameTab);
+  if (me) st.myPeer = me.peer;
+  // colour collision: the person who took the colour first keeps it
+  const others = peers.filter((p) => !p.sameTab && p.kind === "viewer");
+  const clash = others.some((p) => { const w = p.presence && p.presence.who; return w && w.c === st.myColor && (Number(w.t) < st.colorT || (Number(w.t) === st.colorT && p.peer < st.myPeer)); });
+  if (clash || !st.colorPicked) {
+    const used = new Set(others.map((p) => p.presence && p.presence.who && p.presence.who.c).filter(Boolean));
+    const free = CURSOR_COLORS.find((c) => !used.has(c)) || CURSOR_COLORS[Math.floor(Math.random() * CURSOR_COLORS.length)];
+    st.colorPicked = true;
+    if (free !== st.myColor || clash) { st.myColor = free; pushPresence({ who: { c: st.myColor, t: st.colorT } }); }
+    applyMyCursor();
+  }
+  // live strokes from peers
+  const seen = new Set();
+  for (const p of others) {
+    seen.add(p.peer);
+    const pr = p.presence || {};
+    const live = pr.live ? cleanStroke(Object.assign({}, pr.live, { t: 0 }), LIVE_WINDOW + 2) : null;
+    const buf = st.liveBufs.get(p.peer);
+    if (live) {
+      const off = clamp(Math.floor(Number(pr.live.off) || 0), 0, 100000);
+      if (!buf || buf.id !== live.id) st.liveBufs.set(p.peer, { id: live.id, stroke: live, base: off });
+      else {
+        const at = (off - buf.base) * 2;
+        const head = at >= 0 && at <= buf.stroke.pts.length ? buf.stroke.pts.slice(0, at) : buf.stroke.pts;
+        buf.stroke = Object.assign(live, { pts: SHAPES.has(live.tool) ? live.pts : head.concat(live.pts) });
+      }
+    } else if (buf) {
+      st.fading.set(buf.id, { stroke: buf.stroke, until: performance.now() + 4000 });
+      st.liveBufs.delete(p.peer);
+    }
+    // host duty: save guests' finished strokes and undo requests
+    if (st.canWrite && st.db) relayFor(p, pr);
+  }
+  for (const k of [...st.liveBufs.keys()]) if (!seen.has(k)) st.liveBufs.delete(k);
+  renderPeople();
+  renderCursors();
+  markOverlay();
+}
+function relayFor(p, pr) {
+  if (Array.isArray(pr.pend)) {
+    for (const raw of pr.pend.slice(0, 8)) {
+      const s = cleanStroke(raw, RELAY_CHUNK + 2);
+      if (!s || st.committed.has(s.id) || st.inflight.has(s.id) || st.relayed.has(s.id)) continue;
+      const now = Date.now();
+      const t = s.t && s.t <= now && s.t > now - 600000 ? s.t : now;
+      saveStroke(Object.assign(s, { t, peer: p.peer }));
+    }
+  }
+  if (Array.isArray(pr.del)) {
+    for (const id of pr.del.slice(0, 20)) {
+      if (typeof id !== "string" || !ID_RE.test(id) || st.inflight.has("del:" + id) || st.relayed.has("del:" + id)) continue;
+      const s = st.committed.get(id);
+      if (!s || s.peer !== p.peer) continue;
+      st.inflight.add("del:" + id);
+      st.db.doc("rooms/" + st.code + "/strokes/" + id).delete()
+        .then(() => st.relayed.add("del:" + id), () => {})
+        .finally(() => st.inflight.delete("del:" + id));
+    }
+  }
+}
+function saveStroke(s) {
+  st.inflight.add(s.id);
+  const doc = { id: s.id, tool: s.tool, color: s.color, size: s.size, alpha: s.alpha, seed: s.seed, t: s.t, pts: s.pts, peer: s.peer || "", epoch: st.epoch };
+  const pr = st.db.doc("rooms/" + st.code + "/strokes/" + s.id).set(doc)
+    .then(() => { st.relayed.add(s.id); return true; }, (e) => {
+      if (e && e.code === "quota_exceeded") toast("This sheet is full. Clear it to keep drawing.");
+      return false;
+    })
+    .finally(() => { st.inflight.delete(s.id); st.saving.delete(s.id); });
+  st.saving.set(s.id, pr);
+  return pr;
+}
+function renderPeople() {
+  const box = $("people"); box.textContent = "";
+  const list = st.R ? st.peers.filter((p) => p.kind === "viewer") : [];
+  if (!list.length) list.push({ sameTab: true, presence: { nick: st.nick, who: { c: st.myColor } } });
+  list.sort((a, b) => (b.sameTab ? 1 : 0) - (a.sameTab ? 1 : 0));
+  for (const p of list) {
+    const pr = p.presence || {};
+    const chip = document.createElement("span"); chip.className = "chip";
+    const dot = document.createElement("i"); dot.style.background = safeColor(pr.who && pr.who.c);
+    const name = document.createElement("span"); name.textContent = nickOf(pr);
+    chip.append(dot, name);
+    if (p.sameTab) { const em = document.createElement("em"); em.textContent = "you"; chip.append(em); }
+    else if (p.guest) { const em = document.createElement("em"); em.textContent = "guest"; chip.append(em); }
+    box.append(chip);
+  }
+}
+const safeColor = (c) => (typeof c === "string" && HEX_RE.test(c) ? c : "#8a90a2");
+const nickOf = (pr) => (typeof pr.nick === "string" && pr.nick.trim() ? pr.nick.trim().slice(0, 20) : "Someone");
+
+// ---------- cursors ----------
+const cursorEls = new Map();
+function renderCursors() {
+  const box = $("cursors"), rect = $("stage").getBoundingClientRect();
+  const keep = new Set();
+  for (const p of st.peers) {
+    if (p.sameTab || p.kind !== "viewer") continue;
+    const pr = p.presence || {};
+    const c = Array.isArray(pr.c) && pr.c.length === 2 && pr.c.every((v) => typeof v === "number" && isFinite(v)) ? pr.c : null;
+    if (!c) continue;
+    keep.add(p.peer);
+    let el = cursorEls.get(p.peer);
+    if (!el) {
+      el = document.createElement("div"); el.className = "cursor";
+      el.innerHTML = '<svg viewBox="0 0 20 20"><path d="M2 2l6.5 16 2.2-6.8L17.5 9z" stroke="#fff" stroke-width="1.5" stroke-linejoin="round"/></svg><span></span>';
+      box.append(el); cursorEls.set(p.peer, el);
+    }
+    const col = safeColor(pr.who && pr.who.c);
+    el.querySelector("path").setAttribute("fill", col);
+    const lab = el.querySelector("span"); lab.style.background = col; lab.textContent = nickOf(pr);
+    el.style.transform = "translate(" + (c[0] / W * rect.width - 2) + "px," + (c[1] / H * rect.height - 2) + "px)";
+  }
+  for (const [k, el] of cursorEls) if (!keep.has(k)) { el.remove(); cursorEls.delete(k); }
+}
+function applyMyCursor() {
+  const col = st.myColor;
+  const svg = '<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24"><circle cx="12" cy="12" r="7" fill="none" stroke="#fff" stroke-width="3.5"/><circle cx="12" cy="12" r="7" fill="none" stroke="' + col + '" stroke-width="2"/><circle cx="12" cy="12" r="1.6" fill="' + col + '"/></svg>';
+  $("overlay").style.cursor = "url(\"data:image/svg+xml," + encodeURIComponent(svg) + "\") 12 12, crosshair";
+  renderPeople();
+}
+
+// ---------- strokes from the store ----------
+function onStrokes(snap) {
+  const next = new Map();
+  for (const d of snap.docs) {
+    const raw = d.data();
+    if (!raw || raw.epoch !== st.epoch) continue;
+    const s = cleanStroke(Object.assign({}, raw, { id: d.id }), DOC_CHUNK + 2);
+    if (s) next.set(s.id, s);
+  }
+  st.committed = next;
+  for (const id of [...st.optimistic.keys()]) if (next.has(id)) st.optimistic.delete(id);
+  // guests: drop queued strokes the host has saved, and undo requests that landed
+  const before = st.queue.length + st.delQueue.length;
+  st.queue = st.queue.filter((s) => !next.has(s.id));
+  st.delQueue = st.delQueue.filter((id) => next.has(id));
+  for (const id of [...st.hidden]) if (!next.has(id) && !st.saving.has(id) && !st.delQueue.includes(id)) st.hidden.delete(id);
+  if (before !== st.queue.length + st.delQueue.length) syncStrokePresence();
+  for (const id of [...st.fading.keys()]) if (next.has(id)) st.fading.delete(id);
+  markBoard();
+}
+function wipeLocal() {
+  st.committed = new Map(); st.optimistic.clear(); st.hidden.clear(); st.queue = []; st.delQueue = []; st.myStack = [];
+  st.fading.clear(); st.relayed.clear(); st.drawn = []; st.needFull = true;
+  if (st.drawing) { st.drawing = null; }
+  syncStrokePresence();
+  markBoard(); markOverlay();
+}
+function orderedStrokes() {
+  const all = [];
+  for (const s of st.committed.values()) if (!st.hidden.has(s.id)) all.push(s);
+  for (const s of st.optimistic.values()) if (!st.committed.has(s.id) && !st.hidden.has(s.id)) all.push(s);
+  all.sort((a, b) => a.t - b.t || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
+  return all;
+}
+
+// ---------- canvases ----------
+const board = $("board"), overlay = $("overlay");
+const bctx = board.getContext("2d"), octx = overlay.getContext("2d");
+let scale = 1, boardDirty = false, overlayDirty = false;
+function layoutStage() {
+  const wrap = $("stageWrap"), stage = $("stage");
+  const aw = wrap.clientWidth, ah = wrap.clientHeight;
+  if (!aw || !ah) return;
+  let w = aw, h = aw * H / W;
+  if (h > ah) { h = ah; w = ah * W / H; }
+  w = Math.floor(w); h = Math.floor(h);
+  stage.style.width = w + "px"; stage.style.height = h + "px";
+  const dpr = Math.min(window.devicePixelRatio || 1, 2);
+  for (const c of [board, overlay]) { c.width = Math.round(w * dpr); c.height = Math.round(h * dpr); }
+  scale = (w * dpr) / W;
+  st.needFull = true; markBoard(); markOverlay(); renderCursors();
+}
+new ResizeObserver(() => { if (st.inRoom) layoutStage(); }).observe($("stageWrap"));
+function markBoard() { if (!boardDirty) { boardDirty = true; requestAnimationFrame(paintBoard); } }
+function markOverlay() { if (!overlayDirty) { overlayDirty = true; requestAnimationFrame(paintOverlay); } }
+function paintBoard() {
+  boardDirty = false;
+  const list = orderedStrokes();
+  let prefix = !st.needFull && st.drawn.length <= list.length;
+  if (prefix) for (let i = 0; i < st.drawn.length; i++) if (st.drawn[i] !== list[i].id) { prefix = false; break; }
+  bctx.setTransform(scale, 0, 0, scale, 0, 0);
+  let from = st.drawn.length;
+  if (!prefix) { bctx.save(); bctx.setTransform(1, 0, 0, 1, 0, 0); bctx.clearRect(0, 0, board.width, board.height); bctx.restore(); from = 0; }
+  for (let i = from; i < list.length; i++) drawStroke(bctx, list[i], scale);
+  st.drawn = list.map((s) => s.id); st.needFull = false;
+  markOverlay();
+}
+function paintOverlay() {
+  overlayDirty = false;
+  octx.setTransform(1, 0, 0, 1, 0, 0); octx.clearRect(0, 0, overlay.width, overlay.height);
+  octx.setTransform(scale, 0, 0, scale, 0, 0);
+  const now = performance.now(), shown = new Set(st.drawn);
+  // peers' queued (unsaved) strokes
+  for (const p of st.peers) {
+    if (p.sameTab) continue;
+    const pend = p.presence && Array.isArray(p.presence.pend) ? p.presence.pend : [];
+    for (const raw of pend.slice(0, 8)) { const s = cleanStroke(raw, RELAY_CHUNK + 2); if (s && !shown.has(s.id)) { shown.add(s.id); drawStroke(octx, s, scale, { live: true }); } }
+  }
+  for (const [id, f] of st.fading) {
+    if (f.until < now) { st.fading.delete(id); continue; }
+    if (!shown.has(id)) drawStroke(octx, f.stroke, scale, { live: true });
+  }
+  for (const b of st.liveBufs.values()) drawStroke(octx, b.stroke, scale, { live: true });
+  for (const s of st.queue) if (!shown.has(s.id) && !st.hidden.has(s.id)) drawStroke(octx, s, scale, { live: true });
+  if (st.drawing) drawStroke(octx, st.drawing.stroke, scale, { live: true });
+  if (st.fading.size) setTimeout(markOverlay, 500);
+}
+
+// ---------- drawing input ----------
+function toWorld(e) {
+  const r = overlay.getBoundingClientRect();
+  return [Math.round((e.clientX - r.left) / r.width * W), Math.round((e.clientY - r.top) / r.height * H)];
+}
+overlay.addEventListener("pointerdown", (e) => {
+  if (st.drawing || (e.pointerType === "mouse" && e.button !== 0)) return;
+  e.preventDefault();
+  try { overlay.setPointerCapture(e.pointerId); } catch (err) {}
+  const [x, y] = toWorld(e);
+  st.drawing = { pointerId: e.pointerId, stroke: { id: rid(), tool: st.tool, color: st.color, size: st.size, alpha: st.alpha, seed: (Math.random() * 1e9) >>> 0, t: Date.now(), pts: SHAPES.has(st.tool) ? [x, y, x, y] : [x, y] } };
+  pushPresence({ c: [x, y] });
+  syncStrokePresence(); markOverlay();
+});
+overlay.addEventListener("pointermove", (e) => {
+  const [x, y] = toWorld(e);
+  const d = st.drawing;
+  if (d && e.pointerId === d.pointerId) {
+    const p = d.stroke.pts;
+    if (SHAPES.has(d.stroke.tool)) { p[2] = x; p[3] = y; }
+    else {
+      const evs = e.getCoalescedEvents ? e.getCoalescedEvents() : [e];
+      for (const ev of (evs.length ? evs : [e])) {
+        const [cx, cy] = toWorld(ev);
+        const lx = p[p.length - 2], ly = p[p.length - 1];
+        if (Math.hypot(cx - lx, cy - ly) >= 2) p.push(cx, cy);
+      }
+    }
+    pushPresence({ c: [x, y] });
+    syncStrokePresence(); markOverlay();
+  } else if (!d) {
+    pushPresence({ c: [x, y] });
+  }
+});
+function endStroke(e) {
+  const d = st.drawing;
+  if (!d || e.pointerId !== d.pointerId) return;
+  st.drawing = null;
+  const s = d.stroke;
+  if (SHAPES.has(s.tool) && s.pts[0] === s.pts[2] && s.pts[1] === s.pts[3]) { syncStrokePresence(); markOverlay(); return; }
+  commitMine(s);
+}
+overlay.addEventListener("pointerup", endStroke);
+overlay.addEventListener("pointercancel", endStroke);
+overlay.addEventListener("pointerleave", () => { if (!st.drawing) pushPresence({ c: null }); });
+
+function splitPts(pts, n) {
+  const out = []; const total = pts.length / 2;
+  if (total <= n) return [pts];
+  for (let i = 0; i < total - 1; i += n - 1) out.push(pts.slice(i * 2, Math.min(total, i + n) * 2));
+  return out;
+}
+function commitMine(s) {
+  const useStore = st.db && st.canWrite;
+  const chunks = splitPts(s.pts, useStore ? DOC_CHUNK : RELAY_CHUNK);
+  const pieces = chunks.map((pts, i) => Object.assign({}, s, { id: i === 0 ? s.id : rid(), seed: s.seed + i, t: s.t + i * 0.001, pts, peer: st.myPeer }));
+  st.myStack.push(pieces.map((p) => p.id));
+  if (st.myStack.length > 200) st.myStack.shift();
+  if (useStore) {
+    for (const p of pieces) {
+      st.optimistic.set(p.id, p);
+      saveStroke(p).then((ok) => {
+        if (ok || !st.inRoom) return;
+        // writes refused: fall back to guest mode and let the host save it
+        if (st.optimistic.delete(p.id)) {
+          st.canWrite = false; updateButtons(); setStatus(statusText(), false);
+          splitPts(p.pts, RELAY_CHUNK).forEach((pts, i) => st.queue.push(Object.assign({}, p, { id: i === 0 ? p.id : rid(), seed: p.seed + i, pts })));
+          syncStrokePresence(); markBoard(); markOverlay();
+        }
+      });
+    }
+    markBoard();
+  } else if (st.db) {
+    st.queue.push(...pieces);
+  } else {
+    for (const p of pieces) st.optimistic.set(p.id, p);
+    markBoard();
+  }
+  syncStrokePresence(); markOverlay();
+}
+function undo() {
+  const ids = st.myStack.pop();
+  if (!ids) { toast("Nothing of yours to undo"); return; }
+  for (const id of ids) {
+    const qi = st.queue.findIndex((q) => q.id === id);
+    if (qi >= 0) { st.queue.splice(qi, 1); continue; }
+    st.hidden.add(id);
+    if (st.optimistic.has(id) && !st.committed.has(id)) { st.optimistic.delete(id); }
+    if (st.db && st.canWrite) {
+      const code = st.code;
+      (st.saving.get(id) || Promise.resolve()).then(() => st.db.doc("rooms/" + code + "/strokes/" + id).delete()).catch(() => {});
+    }
+    else if (st.db && st.committed.has(id)) st.delQueue.push(id);
+  }
+  syncStrokePresence(); markBoard(); markOverlay();
+}
+$("undoBtn").addEventListener("click", undo);
+
+// ---------- clear & save ----------
+$("clearBtn").addEventListener("click", () => { $("clearBtn").hidden = true; $("confirmClear").hidden = false; setTimeout(() => { $("confirmClear").hidden = true; $("clearBtn").hidden = false; }, 4000); });
+$("confirmClear").addEventListener("click", async () => {
+  $("confirmClear").hidden = true; $("clearBtn").hidden = false;
+  if (!st.db || !st.canWrite) { wipeLocal(); return; }
+  const old = st.epoch, code = st.code;
+  try { await st.db.doc("rooms/" + code).set({ code, epoch: old + 1, created: Date.now() }); }
+  catch (e) { toast("Couldn't clear the sheet. Try again."); return; }
+  toast("Sheet cleared for everyone");
+  // tidy up old strokes in the background
+  try {
+    for (let round = 0; round < 30; round++) {
+      const snap = await st.db.collection("rooms/" + code + "/strokes").where("epoch", "==", old).limit(200).get();
+      if (snap.empty) break;
+      for (const d of snap.docs) await st.db.doc("rooms/" + code + "/strokes/" + d.id).delete().catch(() => {});
+    }
+  } catch (e) {}
+});
+$("saveBtn").addEventListener("click", () => {
+  if (!st.downloads) return;
+  const k = 2, off = document.createElement("canvas"); off.width = W * k; off.height = H * k;
+  const ctx = off.getContext("2d"); ctx.setTransform(k, 0, 0, k, 0, 0);
+  for (const s of orderedStrokes()) drawStroke(ctx, s, k);
+  const out = document.createElement("canvas"); out.width = off.width; out.height = off.height;
+  const o = out.getContext("2d"); o.fillStyle = "#fffdf8"; o.fillRect(0, 0, out.width, out.height); o.drawImage(off, 0, 0);
+  out.toBlob((blob) => {
+    if (!blob) return;
+    st.downloads.save({ filename: "scribble-room-" + st.code + ".png", data: blob }).catch(() => toast("Download didn't go through"));
+  }, "image/png");
+});
+
+// ---------- toolbar ----------
+function buildToolbar() {
+  const tb = $("tools");
+  for (const [k, t] of Object.entries(TOOLS)) {
+    const b = document.createElement("button");
+    b.type = "button"; b.className = "tool"; b.id = "tool-" + k; b.dataset.tool = k;
+    b.setAttribute("aria-label", t.name + " (" + t.key.toUpperCase() + ")"); b.title = t.name + " (" + t.key.toUpperCase() + ")";
+    b.innerHTML = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">' + t.icon + '</svg><kbd>' + t.key.toUpperCase() + '</kbd>';
+    b.addEventListener("click", () => setTool(k));
+    tb.append(b);
+  }
+  const sw = $("swatches");
+  for (const c of INKS) {
+    const b = document.createElement("button");
+    b.type = "button"; b.className = "sw"; b.style.background = c; b.dataset.color = c; b.setAttribute("aria-label", "Ink " + c);
+    b.addEventListener("click", () => setColor(c));
+    sw.append(b);
+  }
+  $("customColor").addEventListener("input", (e) => setColor(e.target.value));
+  $("size").addEventListener("input", (e) => { st.size = Number(e.target.value); $("sizeVal").textContent = st.size + " px"; drawPreview(); });
+  $("opacity").addEventListener("input", (e) => { st.alpha = Number(e.target.value) / 100; $("opVal").textContent = e.target.value + "%"; drawPreview(); });
+  setTool("pen"); setColor(st.color);
+}
+function setTool(k) {
+  st.tool = k;
+  for (const b of $("tools").children) b.setAttribute("aria-pressed", String(b.dataset.tool === k));
+  $("toolName").textContent = TOOLS[k].name;
+  drawPreview();
+}
+function setColor(c) {
+  st.color = c.toLowerCase();
+  for (const b of $("swatches").children) b.setAttribute("aria-pressed", String(b.dataset.color === st.color));
+  drawPreview();
+}
+function drawPreview() {
+  const c = $("preview"), ctx = c.getContext("2d");
+  ctx.setTransform(1, 0, 0, 1, 0, 0); ctx.clearRect(0, 0, c.width, c.height);
+  if (st.tool === "eraser") {
+    drawStroke(ctx, { tool: "pen", color: "#c9ced9", size: 30, alpha: 1, pts: wave(20, 46, 320, 6, 30, 1) }, 1);
+    drawStroke(ctx, { tool: "pen", color: "#fffdf8", size: Math.min(st.size * 1.5, 60), alpha: 1, pts: wave(110, 46, 140, 14, 20, 1) }, 1);
+    return;
+  }
+  const sz = Math.min(st.size, 34);
+  const pts = SHAPES.has(st.tool) ? [40, 18, 320, 74] : wave(30, 46, 300, 18, 40, 2);
+  drawStroke(ctx, { tool: st.tool, color: st.color, size: sz, alpha: st.alpha, seed: 3, pts }, 1);
+}
+window.addEventListener("keydown", (e) => {
+  if (!st.inRoom || (e.target && e.target.closest && e.target.closest("input"))) return;
+  if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "z") { e.preventDefault(); undo(); return; }
+  if (e.ctrlKey || e.metaKey || e.altKey) return;
+  const k = e.key.toLowerCase();
+  const hit = Object.entries(TOOLS).find(([, t]) => t.key === k);
+  if (hit) { setTool(hit[0]); return; }
+  if (k === "[" || k === "]") { const v = clamp(st.size + (k === "]" ? 2 : -2), 1, 80); $("size").value = v; $("size").dispatchEvent(new Event("input")); }
+});
+
+// ---------- boot ----------
+function start(data) {
+  buildToolbar();
+  drawSpecimen();
+  if (document.fonts && document.fonts.ready) document.fonts.ready.then(drawSpecimen);
+  const savedNick = (data && data.nick) || load("scribble.nick") || "";
+  $("nick").value = savedNick;
+  const hashCode = (data && data.code && CODE_RE.test(data.code) ? data.code : "") || codeFromHash();
+  if (hashCode) {
+    $("code").value = hashCode.toUpperCase();
+    $("joinBtn").textContent = "Join " + hashCode.toUpperCase();
+    if (savedNick) { $("joinForm").requestSubmit(); }
+    else { lobbyMsg("You've been invited to room " + hashCode.toUpperCase() + ". Type your name and press Join."); $("nick").focus(); }
+  }
+  window.addEventListener("hashchange", () => { const c = codeFromHash(); if (c && !st.inRoom) { $("code").value = c.toUpperCase(); } });
+  window.addEventListener("pagehide", () => { if (st.R) pushPresence({ c: null, live: null }); });
+}
+if (window.claude && window.claude.hot && typeof window.claude.hot.snapshot === "function") {
+  try { window.claude.hot.snapshot(() => ({ nick: st.nick || $("nick").value, code: st.inRoom ? st.code : "" })); } catch (e) {}
+}
+const hot = window.claude && window.claude.hot;
+if (hot && typeof hot.ready === "function") hot.ready(start); else start((hot && hot.data) || {});
+})();
+</script>
